@@ -25,6 +25,7 @@ internal static class Gamepad {
         internal readonly int? Level;
         internal readonly DateTime When=DateTime.UtcNow;
         internal bool Cached;
+        internal DateTime? StationTime;
         internal bool Charging {get {return Direct && Level==6;}}
         internal static Sample FromHid(int? level) {
             if(!level.HasValue || level<0 || level>6)return new Sample(State.Detected,null,true);
@@ -58,6 +59,10 @@ internal static class Gamepad {
         return PercentOf(report.RemainingCapacityInMilliwattHours,report.FullChargeCapacityInMilliwattHours);
     }
 
+    internal static int? WindowsFallback(int? percent) {
+        return percent==100 ? null : percent;
+    }
+
     internal static Sample Measure(bool refresh=false) {
         try {
             var hid=VaderHid.TryRead(refresh);
@@ -65,7 +70,10 @@ internal static class Gamepad {
         } catch(Exception) {return new Sample(State.Unknown);}
         var state=Read();
         if(state==State.Connected) {
-            try { return new Sample(state,SystemPercent()); }
+            DateTime measured;
+            int? station=FlydigiLog.TryRead(out measured);
+            if(station.HasValue) return new Sample(state,station) { StationTime=measured };
+            try { return new Sample(state,WindowsFallback(SystemPercent())); }
             catch(Exception) { return new Sample(state); }
         }
         return new Sample(state);
@@ -77,8 +85,9 @@ internal static class Gamepad {
             // Flydigi USB node too, so an Xbox emulation device alone cannot match.
             var found=AudioDevices.PresentIds("USB")
                 .Where(id=>id.StartsWith(@"USB\VID_045E&PID_028E\"))
-                .Any(id=>IsVader(AudioDevices.BusName(id)));
-            if(!found) return State.Offline;
+                .ToArray();
+            if(!found.Any(id=>IsVader(AudioDevices.BusName(id)))) return State.Offline;
+            if(found.Length!=1) return State.Detected;
             try {
                 for(uint index=0;index<4;index++){
                     Caps c;

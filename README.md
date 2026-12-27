@@ -12,7 +12,7 @@
 
 ## 开始使用
 
-[下载 HeadsetMeter.exe](https://github.com/huahai0202/HeadsetMeter/releases/latest/download/HeadsetMeter.exe)，把它放到固定目录，双击运行。耳机和手柄的电量会显示在**主屏幕右上角**。无需额外下载图标或安装飞智空间站。
+[下载 HeadsetMeter.exe](https://github.com/huahai0202/HeadsetMeter/releases/latest/download/HeadsetMeter.exe)，把它放到固定目录，双击运行。耳机和手柄的电量会显示在**主屏幕右上角**。蓝牙耳机和蓝灯手柄可独立使用。白灯模式可选用飞智空间站 3 的电量记录。
 
 使用其他应用时，只要右上角还露着桌面，就能看到电量。把窗口移到那里，小组件会自然被遮住。想马上查看时，按 <kbd>Win</kbd> + <kbd>D</kbd> 显示桌面。
 
@@ -36,12 +36,14 @@
 ### 飞智黑武士 4 · Vader 4 Pro
 
 > [!TIP]
-> **手柄一直显示 100%？** 用 2.4 GHz 接收器连接时，长按 <kbd>FN</kbd> + <kbd>A</kbd> 切到蓝灯模式，即可直接读取手柄上报的电量档位。小组件会自动识别新模式。
+> **Xbox 白灯模式（实验性）**　使用 2.4 GHz 接收器时，在飞智空间站 3 的设置中开启日志，再重连手柄。双击小组件刷新，悬停查看电量来源和采样时间。此功能按空间站 3.4.9.5 的服务日志格式开发，尚待实机验证。
 
 | 指示灯 | 切换方式 | 电量从哪里来 |
 | :--- | :--- | :--- |
 | 🔵 **DInput** | <kbd>FN</kbd> + <kbd>A</kbd> | 通过 HID 读取 0 到 5 格电量。每格约 20%，充电时显示「充电中」。 |
-| ⚪ **XInput** | <kbd>FN</kbd> + <kbd>X</kbd> | 读取 Windows 电量报告。接收器可能一直返回 100%，无法据此判断是否充满。 |
+| ⚪ **XInput** | <kbd>FN</kbd> + <kbd>X</kbd> | 优先显示飞智服务最近 5 分钟内的估算值，其次显示 Windows 的 0–99% 读数。Windows 单独报告的 100% 可能是占位值，此时显示「—」。 |
+
+白灯模式仅读取本机 `FDGMonitorService` 安装目录下 `logs` 中最新服务日志的末尾，匹配单个黑武士 4 的 XInput 设备信息。小组件不会开启日志、发送指令或复制日志。空间站自身会写入设备信息，可能占用磁盘空间。关闭日志后不会有新样本。服务可能只在重连时记录电量，双击刷新不会强制手柄重新上报。多台同类设备无法区分时不显示读数。
 
 预览图里的 **80%** 表示手柄上报了 **4 格**。如果游戏只识别 Xbox 手柄，可以长按 <kbd>FN</kbd> + <kbd>X</kbd> 切回白灯。小组件不会主动切换模式或修改手柄设置。
 
@@ -83,6 +85,7 @@ DInput 短时无响应时，悬停提示会标明正在沿用上次读数。超�
 | [Widget.cs](Widget.cs) | 窗口布局、定时刷新和右键菜单 |
 | [DesktopMode.cs](DesktopMode.cs) | 桌面层级、遮挡检测和菜单收起逻辑 |
 | [AudioDevices.cs](AudioDevices.cs) | 蓝牙耳机识别和电量属性读取 |
+| [FlydigiLog.cs](FlydigiLog.cs) | 白灯模式的服务日志读取和样本校验 |
 | [Gamepad.cs](Gamepad.cs) · [VaderHid.cs](VaderHid.cs) | 手柄识别、Windows 电量报告和 HID 查询 |
 | [EarbudArt.cs](EarbudArt.cs) · [VaderArt.cs](VaderArt.cs) | 通过 WPF 绘制设备图标与悬停插图 |
 
