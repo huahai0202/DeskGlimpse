@@ -44,7 +44,7 @@ internal class Widget : Window {
     readonly TextBlock padUnit=Label(15,"#FFFFFF",FontWeights.Bold);
     readonly Border padFill=new Border {CornerRadius=new CornerRadius(3),HorizontalAlignment=HorizontalAlignment.Left};
     int? firstPercent,minimumPercent;
-    bool wasDirect;
+    bool wasDirect,wasVendor;
     readonly Ellipse padDot=new Ellipse {Width=6,Height=6,Margin=new Thickness(0,1,6,0)};
     readonly Grid padRow=new Grid {Height=60,Width=216,Margin=new Thickness(0,16,0,0)};
     bool pollingPad;
@@ -99,8 +99,9 @@ internal class Widget : Window {
         var p=sample.Percent;
         string band=sample.XboxLevel;
         bool online=state==Gamepad.State.Connected;
-        if(!online || wasDirect!=sample.Direct) {firstPercent=null; minimumPercent=null;}
+        if(!online || wasDirect!=sample.Direct || wasVendor!=sample.VendorXbox) {firstPercent=null; minimumPercent=null;}
         wasDirect=sample.Direct;
+        wasVendor=sample.VendorXbox;
         if(p.HasValue) {
             firstPercent=firstPercent ?? p;
             minimumPercent=Math.Min(p.Value,minimumPercent ?? p.Value);
@@ -118,7 +119,9 @@ internal class Widget : Window {
         padFill.Background=Gradient(p<=10 ? "#FF606C" : p<=20 ? "#FF9857" : "#38CDBA",accent,0);
         padFill.Width=band==null ? p.GetValueOrDefault()*2.16 : sample.Level.Value*72;
         string info;
-        if(sample.Direct) {
+        if(sample.VendorXbox) {
+            info="XInput · 飞智设备信息直读（估算值）";
+        } else if(sample.Direct) {
             info=sample.Charging ? "手柄正在充电，当前未上报电量档位。" :
                  !p.HasValue ? "DInput · 等待手柄回复" :
                  "DInput · 手柄上报 "+sample.Level+"/5 格，约 "+p+"%\n每格对应约 20% 电量";
@@ -126,10 +129,11 @@ internal class Widget : Window {
         } else {
             info=band!=null ? "XInput · 系统电量档位："+band+"（空、低、中、满）" :
                  p.HasValue ? "XInput · Windows 电量报告" :
-                 online ? "XInput · 接收器未提供可信电量。\n可长按 FN+A 切至蓝灯读取。" :
+                 online ? "XInput · 系统无可信读数。" :
                  state==Gamepad.State.Detected ? "已识别 USB 设备，无法确认唯一在线手柄。" :
                  "请检查手柄和接收器的连接。";
         }
+        if(sample.FilterStatus!=null)info+="\n"+sample.FilterStatus;
         if(p.HasValue)info+="\n本次初始读数 "+firstPercent+"%    最低 "+minimumPercent+"%";
         padRow.ToolTip="黑武士4  ·  "+(p.HasValue ? p.Value+"%" : padState.Text)+"\n"+info+
             (online ? "\n上次读取 " : "\n上次检查 ")+sample.When.ToLocalTime().ToString("HH:mm:ss");

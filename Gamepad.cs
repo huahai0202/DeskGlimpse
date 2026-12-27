@@ -30,6 +30,8 @@ internal static class Gamepad {
         internal readonly int? Level;
         internal readonly DateTime When=DateTime.UtcNow;
         internal bool Cached;
+        internal bool VendorXbox;
+        internal string FilterStatus;
         internal string XboxLevel {
             get { return Direct || !Level.HasValue ? null :
                 new[]{"空","低","中","满"}[Level.Value]; }
@@ -82,14 +84,18 @@ internal static class Gamepad {
         uint slot;
         var state=Read(out slot);
         if(state==State.Connected) {
+            string reason;
+            int? vendor=VaderXbox.TryRead(out reason);
+            if(vendor.HasValue)return new Sample(state,vendor) { VendorXbox=true };
             int? percent=null;
             try { percent=SystemPercent(); } catch(Exception) { /* WinRT unavailable */ }
-            Battery battery;
+            Battery battery=new Battery();
             try {
-                if(XInputGetBatteryInformation(slot,0,out battery)==0)
-                    return Sample.FromXbox(percent,battery.Type,battery.Level);
+                if(XInputGetBatteryInformation(slot,0,out battery)!=0)battery=new Battery();
             } catch(EntryPointNotFoundException) {} catch(DllNotFoundException) {}
-            return Sample.FromXbox(percent,0,0);
+            var fallback=Sample.FromXbox(percent,battery.Type,battery.Level);
+            fallback.FilterStatus=reason;
+            return fallback;
         }
         return new Sample(state);
     }
