@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="220" height="44" viewBox="0 0 220 44" role="img" aria-label="下载 HeadsetMeter.exe">
+  <rect x=".5" y=".5" width="219" height="43" rx="10" fill="#68ebc9" stroke="#39c7a9"/>
+  <path d="M24 12v13m-6-6 6 6 6-6m-15 6v4q0 2 2 2h14q2 0 2-2v-4" fill="none" stroke="#092437" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="45" y="27.5" font-family="Segoe UI,Arial,Microsoft YaHei,sans-serif" font-size="15" font-weight="bold" fill="#092437">下载 HeadsetMeter.exe</text>
+</svg>
