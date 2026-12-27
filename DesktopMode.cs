@@ -20,6 +20,9 @@ internal sealed class DesktopMode : IDisposable {
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd,out Bounds rect);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(XY pt);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out XY pt);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [StructLayout(LayoutKind.Sequential)] struct Bounds {public int left,top,right,bottom;}
     [StructLayout(LayoutKind.Sequential)] struct XY {public int x,y;}
 
@@ -29,6 +32,10 @@ internal sealed class DesktopMode : IDisposable {
     readonly DispatcherTimer fallback=new DispatcherTimer {Interval=TimeSpan.FromSeconds(1)};
     // Explorer may finish moving the desktop after its foreground event.
     readonly DispatcherTimer settled=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(180)};
+    readonly DispatcherTimer menuWatch=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(50)};
+    readonly System.Diagnostics.Stopwatch outside=new System.Diagnostics.Stopwatch();
+    IntPtr menuForeground;
+    bool enteredMenu;
     bool pending,stopped;
 
     internal DesktopMode(Widget window) {
@@ -36,12 +43,52 @@ internal sealed class DesktopMode : IDisposable {
         handle=new WindowInteropHelper(window).EnsureHandle();
         // WS_EX_NOACTIVATE and WS_EX_TOOLWINDOW keep the card out of Alt+Tab.
         SetWindowLong(handle,-20,GetWindowLong(handle,-20)|0x08000080);
+        window.ContextMenu.Opened+=MenuOpened;
+        window.ContextMenu.Closed+=MenuClosed;
+        menuWatch.Tick+=CheckMenu;
         callback=delegate {Schedule();};
         hook=SetWinEventHook(3,3,IntPtr.Zero,callback,0,0,0); // EVENT_SYSTEM_FOREGROUND
         settled.Tick+=delegate {settled.Stop();Sync();};
         fallback.Tick+=delegate {Sync();};
         fallback.Start();
         Schedule();
+    }
+
+    // A WS_EX_NOACTIVATE owner can miss WPF's normal outside-click dismissal.
+    // Only monitor while the menu is open. Never activate the desktop window.
+    void MenuOpened(object sender,RoutedEventArgs e) {
+        menuForeground=GetForegroundWindow();
+        enteredMenu=false;
+        outside.Restart();
+        menuWatch.Start();
+    }
+
+    void MenuClosed(object sender,RoutedEventArgs e) {
+        menuWatch.Stop();
+        outside.Reset();
+        Schedule();
+    }
+
+    void CheckMenu(object sender,EventArgs e) {
+        var menu=window.ContextMenu;
+        if(!menu.IsOpen) {menuWatch.Stop();return;}
+        if(GetForegroundWindow()!=menuForeground || GetAsyncKeyState(0x1B)<0) {
+            menu.IsOpen=false;
+            return;
+        }
+        var source=PresentationSource.FromVisual(menu) as HwndSource;
+        XY pt;
+        Bounds bounds;
+        if(source!=null && GetCursorPos(out pt) && GetWindowRect(source.Handle,out bounds)
+            && pt.x>=bounds.left && pt.x<bounds.right && pt.y>=bounds.top && pt.y<bounds.bottom) {
+            enteredMenu=true;
+            outside.Restart();
+            return;
+        }
+        // Allow time to reach a popup that Windows repositioned at a screen edge.
+        if(GetAsyncKeyState(1)<0 || GetAsyncKeyState(2)<0 || GetAsyncKeyState(4)<0
+            || outside.ElapsedMilliseconds >= (enteredMenu ? 450 : 1500))
+            menu.IsOpen=false;
     }
 
     void Schedule() {
@@ -109,6 +156,9 @@ internal sealed class DesktopMode : IDisposable {
 
     public void Dispose() {
         stopped=true;
+        menuWatch.Stop();
+        window.ContextMenu.Opened-=MenuOpened;
+        window.ContextMenu.Closed-=MenuClosed;
         settled.Stop();
         fallback.Stop();
         if(hook!=IntPtr.Zero) UnhookWinEvent(hook);

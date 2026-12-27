@@ -12,7 +12,7 @@ using System.Reflection;
 
 [assembly: AssemblyTitle("耳机电量")]
 [assembly: AssemblyDescription("蓝牙耳机与飞智手柄电量")]
-[assembly: AssemblyVersion("2.7.1.0")]
+[assembly: AssemblyVersion("2.7.2.0")]
 
 internal class Widget : Window {
     static SolidColorBrush Ink(string hex) {
