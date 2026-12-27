@@ -14,6 +14,11 @@ internal static class Gamepad {
     [DllImport("xinput1_4.dll",EntryPoint="#108")]
     static extern uint XInputGetCapabilitiesEx(uint version,uint slot,uint flags,out Caps caps);
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct Battery { public byte Type, Level; }
+    [DllImport("xinput1_4.dll")]
+    static extern uint XInputGetBatteryInformation(uint slot,byte deviceType,out Battery battery);
+
     internal static bool IsVader(string busName) {
         return busName.IndexOf("Flydigi",StringComparison.OrdinalIgnoreCase)>=0 &&
                busName.Replace(" ","").IndexOf("VADER4",StringComparison.OrdinalIgnoreCase)>=0;
@@ -25,7 +30,17 @@ internal static class Gamepad {
         internal readonly int? Level;
         internal readonly DateTime When=DateTime.UtcNow;
         internal bool Cached;
-        internal DateTime? StationTime;
+        internal string XboxLevel {
+            get { return Direct || !Level.HasValue ? null :
+                new[]{"空","低","中","满"}[Level.Value]; }
+        }
+        internal static Sample FromXbox(int? percent,byte type,byte level) {
+            // Only ALKALINE and NIMH have meaningful XInput levels.
+            // Reject the common 1000/1000 receiver placeholder even when wired.
+            if(percent>=0 && percent<100)return new Sample(State.Connected,percent);
+            int? band=(type==2 || type==3) && level<=3 ? (int?)level : null;
+            return new Sample(State.Connected,null,false,band);
+        }
         internal bool Charging {get {return Direct && Level==6;}}
         internal static Sample FromHid(int? level) {
             if(!level.HasValue || level<0 || level>6)return new Sample(State.Detected,null,true);
@@ -59,27 +74,28 @@ internal static class Gamepad {
         return PercentOf(report.RemainingCapacityInMilliwattHours,report.FullChargeCapacityInMilliwattHours);
     }
 
-    internal static int? WindowsFallback(int? percent) {
-        return percent==100 ? null : percent;
-    }
-
     internal static Sample Measure(bool refresh=false) {
         try {
             var hid=VaderHid.TryRead(refresh);
             if(hid!=null)return hid;
         } catch(Exception) {return new Sample(State.Unknown);}
-        var state=Read();
+        uint slot;
+        var state=Read(out slot);
         if(state==State.Connected) {
-            DateTime measured;
-            int? station=FlydigiLog.TryRead(out measured);
-            if(station.HasValue) return new Sample(state,station) { StationTime=measured };
-            try { return new Sample(state,WindowsFallback(SystemPercent())); }
-            catch(Exception) { return new Sample(state); }
+            int? percent=null;
+            try { percent=SystemPercent(); } catch(Exception) { /* WinRT unavailable */ }
+            Battery battery;
+            try {
+                if(XInputGetBatteryInformation(slot,0,out battery)==0)
+                    return Sample.FromXbox(percent,battery.Type,battery.Level);
+            } catch(EntryPointNotFoundException) {} catch(DllNotFoundException) {}
+            return Sample.FromXbox(percent,0,0);
         }
         return new Sample(state);
     }
 
-    internal static State Read() {
+    static State Read(out uint slot) {
+        slot=4;
         try {
             // 045E:028E is shared with many controllers. Require the physical
             // Flydigi USB node too, so an Xbox emulation device alone cannot match.
@@ -87,13 +103,16 @@ internal static class Gamepad {
                 .Where(id=>id.StartsWith(@"USB\VID_045E&PID_028E\"))
                 .ToArray();
             if(!found.Any(id=>IsVader(AudioDevices.BusName(id)))) return State.Offline;
-            if(found.Length!=1) return State.Detected;
+            if(found.Length!=1)return State.Detected;
             try {
                 for(uint index=0;index<4;index++){
                     Caps c;
-                    if(XInputGetCapabilitiesEx(1,index,0,out c)==0 && c.vendor==0x045e && c.product==0x028e)
-                        return State.Connected;
+                    if(XInputGetCapabilitiesEx(1,index,0,out c)==0 && c.vendor==0x045e && c.product==0x028e) {
+                        if(slot!=4)return State.Detected;
+                        slot=index;
+                    }
                 }
+                if(slot!=4)return State.Connected;
             } catch(EntryPointNotFoundException) {} catch(DllNotFoundException) {}
             return State.Detected;
         } catch(Exception) { return State.Unknown; }

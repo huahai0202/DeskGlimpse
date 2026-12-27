@@ -44,7 +44,7 @@ internal class Widget : Window {
     readonly TextBlock padUnit=Label(15,"#FFFFFF",FontWeights.Bold);
     readonly Border padFill=new Border {CornerRadius=new CornerRadius(3),HorizontalAlignment=HorizontalAlignment.Left};
     int? firstPercent,minimumPercent;
-    bool wasDirect,wasStation;
+    bool wasDirect;
     readonly Ellipse padDot=new Ellipse {Width=6,Height=6,Margin=new Thickness(0,1,6,0)};
     readonly Grid padRow=new Grid {Height=60,Width=216,Margin=new Thickness(0,16,0,0)};
     bool pollingPad;
@@ -97,11 +97,10 @@ internal class Widget : Window {
     internal void PresentPad(Gamepad.Sample sample) {
         var state=sample.Connection;
         var p=sample.Percent;
+        string band=sample.XboxLevel;
         bool online=state==Gamepad.State.Connected;
-        bool station=sample.StationTime.HasValue;
-        if(!online || wasDirect!=sample.Direct || wasStation!=station) {firstPercent=null; minimumPercent=null;}
+        if(!online || wasDirect!=sample.Direct) {firstPercent=null; minimumPercent=null;}
         wasDirect=sample.Direct;
-        wasStation=station;
         if(p.HasValue) {
             firstPercent=firstPercent ?? p;
             minimumPercent=Math.Min(p.Value,minimumPercent ?? p.Value);
@@ -113,24 +112,22 @@ internal class Widget : Window {
             p<=10 ? "#FF817D" : p<=20 ? "#FFCB70" : "#75FFD6";
         padIcon.Opacity=online ? 1.0 : .66;
         padDot.Fill=online ? Ink("#75FFD6") : Ink(accent);
-        padNumber.Text=p.HasValue ? p.Value.ToString() : "—";
-        padNumber.Foreground=Ink(p.HasValue ? "#FAFCFF" : "#E4EBF3");
+        padNumber.Text=p.HasValue ? p.Value.ToString() : (band ?? "—");
+        padNumber.Foreground=Ink(band=="空" ? "#FF817D" : band=="低" ? "#FFCB70" : "#FAFCFF");
         padUnit.Visibility=p.HasValue ? Visibility.Visible : Visibility.Collapsed;
         padFill.Background=Gradient(p<=10 ? "#FF606C" : p<=20 ? "#FF9857" : "#38CDBA",accent,0);
-        padFill.Width=p.GetValueOrDefault()*2.16;
+        padFill.Width=band==null ? p.GetValueOrDefault()*2.16 : sample.Level.Value*72;
         string info;
         if(sample.Direct) {
             info=sample.Charging ? "手柄正在充电，当前未上报电量档位。" :
                  !p.HasValue ? "DInput · 等待手柄回复" :
                  "DInput · 手柄上报 "+sample.Level+"/5 格，约 "+p+"%\n每格对应约 20% 电量";
             if(sample.Cached)info+="\n本次未收到回复，保留上次读数。";
-        } else if(station) {
-            info="XInput · 飞智空间站估算值（实验性）\n采样时间 "+
-                 sample.StationTime.Value.ToLocalTime().ToString("HH:mm:ss")+"，5 分钟后过期。";
         } else {
-            info=p.HasValue ? "XInput · Windows 电量报告" :
-                 online ? "XInput · 暂无可信电量。\n请开启飞智空间站 3 的日志后重连手柄。" :
-                 state==Gamepad.State.Detected ? "已识别 USB 设备，尚未确认唯一在线手柄。" :
+            info=band!=null ? "XInput · 系统电量档位："+band+"（空、低、中、满）" :
+                 p.HasValue ? "XInput · Windows 电量报告" :
+                 online ? "XInput · 接收器未提供可信电量。\n可长按 FN+A 切至蓝灯读取。" :
+                 state==Gamepad.State.Detected ? "已识别 USB 设备，无法确认唯一在线手柄。" :
                  "请检查手柄和接收器的连接。";
         }
         if(p.HasValue)info+="\n本次初始读数 "+firstPercent+"%    最低 "+minimumPercent+"%";
@@ -140,7 +137,7 @@ internal class Widget : Window {
     }
     void UpdateTitle() {
         Title=headphoneTitle+"  ·  黑武士4 "+padState.Text+
-            (padUnit.Visibility==Visibility.Visible ? " "+padNumber.Text+"%" : "");
+            (padUnit.Visibility==Visibility.Visible ? " "+padNumber.Text+"%" : padNumber.Text=="—" ? "" : " 电量"+padNumber.Text);
     }
 
     async void RefreshPad(bool refresh=false) {
