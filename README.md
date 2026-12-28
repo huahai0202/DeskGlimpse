@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/banner.png" width="100%" alt="HeadsetMeter · Windows 11 桌面电量小组件，预览中 vivo TWS 4 剩余 40%，黑武士 4 剩余约 80%">
+  <img src="docs/banner.png" width="100%" alt="HeadsetMeter · Windows 11 桌面小组件，左侧为数字时钟与宣州天气，右侧为 vivo TWS 4 和黑武士 4 的电量">
 </p>
 
 <p align="center">
@@ -12,7 +12,7 @@
 
 ## 开始使用
 
-[下载 HeadsetMeter.exe](https://github.com/huahai0202/HeadsetMeter/releases/latest/download/HeadsetMeter.exe)，把它放到固定目录，双击运行。耳机和手柄的电量会显示在**主屏幕右上角**。无需额外下载图标或安装飞智空间站。
+[下载 HeadsetMeter.exe](https://github.com/huahai0202/HeadsetMeter/releases/latest/download/HeadsetMeter.exe)，把它放到固定目录，双击运行。**主屏幕右上角**会显示透明小组件。左侧是时间、日期和宣州天气，右侧是蓝牙耳机与手柄的连接状态和电量。无需额外下载图标或安装飞智空间站。
 
 使用其他应用时，只要右上角还露着桌面，就能看到电量。把窗口移到那里，小组件会自然被遮住。想马上查看时，按 <kbd>Win</kbd> + <kbd>D</kbd> 显示桌面。
 
@@ -30,11 +30,22 @@
 
 </details>
 
+<details>
+<summary><strong>查看浅色壁纸下的效果</strong></summary>
+
+<p align="center">
+  <img src="docs/preview.png" width="518" alt="浅色壁纸预览，16:36，宣州晴，10°C，vivo TWS 4 电量 80%，黑武士 4 电量 60%">
+</p>
+
+图中使用示例数据。灰色为壁纸背景，小组件本身透明。
+
+</details>
+
 ## 设备与读数
 
 ### 时间与宣州天气
 
-左上角显示电脑本地时间（24 小时制）、日期和星期。左下角显示安徽省宣城市宣州区的气温和天气图标。天气来自 [Open-Meteo](https://open-meteo.com/)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)），摄氏温度按整数显示，天气代码转换为中文和图标。
+大号数字时钟采用 24 小时制，显示电脑本地时间，下方是日期和星期。气温、天气图标和地名整体居中，与时钟对齐。天气地点固定为安徽省宣城市宣州区。天气来自 [Open-Meteo](https://open-meteo.com/)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)），摄氏温度按整数显示，天气代码转换为中文和图标。
 
 小组件可见时约每 15 分钟更新一次天气。仅请求宣州城区的固定坐标，无需系统定位权限。启动时先显示上次成功读取且未满 45 分钟的天气。只在当前用户的 `HKCU\Software\HeadsetMeter\XuanzhouWeather` 缓存一条响应。请求失败后，分别等待 3 秒、10 秒、30 秒、1 分钟，随后每 2 分钟重试。没有有效读数时显示「—°C」和获取或重试状态。时间、耳机和手柄电量可离线使用。
 
@@ -79,8 +90,8 @@
 
 | 文件 | 职责 |
 | :--- | :--- |
-| [Widget.cs](Widget.cs) · [SmoothText.cs](SmoothText.cs) | 窗口布局、文字超采样、定时刷新和右键菜单 |
-| [XuanchengWeather.cs](XuanchengWeather.cs) · [DayArt.cs](DayArt.cs) | 宣州天气查询、时钟和天气图标 |
+| [Widget.cs](Widget.cs) · [SmoothText.cs](SmoothText.cs) | 数字时钟、窗口布局、文字超采样、定时刷新和右键菜单 |
+| [XuanchengWeather.cs](XuanchengWeather.cs) · [DayArt.cs](DayArt.cs) | 宣州天气查询与天气图标绘制 |
 | [DesktopMode.cs](DesktopMode.cs) | 桌面层级、遮挡检测和菜单收起逻辑 |
 | [AudioDevices.cs](AudioDevices.cs) | 蓝牙耳机识别和电量属性读取 |
 | [VaderXbox.cs](VaderXbox.cs) | 白灯模式设备信息查询、回复校验与电量解析 |

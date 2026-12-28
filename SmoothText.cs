@@ -9,6 +9,7 @@ using System.Windows.Media.Imaging;
 // Single-line labels on a layered window cannot rely on subpixel ClearType.
 internal sealed class SmoothText : Control {
     const int Samples=4;
+    internal int SmallSuffixLength {get;set;}
     string text="";
     internal string Text {
         get {return text;}
@@ -31,6 +32,8 @@ internal sealed class SmoothText : Control {
         var run=new FormattedText(Text,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
             new Typeface(FontFamily,FontStyle,FontWeight,FontStretch),FontSize,Foreground,
             VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        if(SmallSuffixLength>0 && Text.Length>SmallSuffixLength)
+            run.SetFontSize(FontSize*.69,Text.Length-SmallSuffixLength,SmallSuffixLength);
         if(width>0 && run.Width>width) {
             run.MaxTextWidth=width;
             run.MaxLineCount=1;

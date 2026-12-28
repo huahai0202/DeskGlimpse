@@ -13,7 +13,7 @@ using System.Globalization;
 
 [assembly: AssemblyTitle("耳机电量")]
 [assembly: AssemblyDescription("时间、宣州天气、蓝牙耳机与飞智手柄电量")]
-[assembly: AssemblyVersion("2.8.0.3")]
+[assembly: AssemblyVersion("2.8.4.0")]
 
 internal class Widget : Window {
     static SolidColorBrush Ink(string hex) {
@@ -51,11 +51,11 @@ internal class Widget : Window {
     string headphoneTitle="耳机电量";
 
     const double LeftWidth=180, ContentWidth=LeftWidth+216;
-    readonly Image clockIcon=new Image(),weatherIcon=new Image();
-    readonly SmoothText clockText=Label(30,"#FAFCFF",FontWeights.SemiBold);
-    readonly SmoothText dateText=Label(13,"#FFFFFF",FontWeights.SemiBold);
-    readonly SmoothText degrees=Label(30,"#FAFCFF",FontWeights.SemiBold);
-    readonly SmoothText city=Label(13,"#FFFFFF",FontWeights.SemiBold);
+    readonly Image weatherIcon=new Image();
+    readonly SmoothText clockText=Label(46,"#FFFFFF",FontWeights.SemiBold);
+    readonly SmoothText dateText=Label(13,"#F5FAFF",FontWeights.SemiBold);
+    readonly SmoothText degrees=Label(31,"#FFFFFF",FontWeights.SemiBold);
+    readonly SmoothText city=Label(12.5,"#F2F8FF",FontWeights.SemiBold);
     readonly DispatcherTimer minuteTimer=new DispatcherTimer();
     readonly DispatcherTimer weatherRetry=new DispatcherTimer();
     DateTimeOffset nextWeather, lastAttempt;
@@ -64,23 +64,35 @@ internal class Widget : Window {
     XuanchengWeather.Sky? shownSky;
     bool fetching;
 
-    static Grid DayRow(Image image,SmoothText value,SmoothText caption) {
-        var row=new Grid {Width=150,Height=60,HorizontalAlignment=HorizontalAlignment.Left};
-        image.Width=44; image.Height=44;
-        image.HorizontalAlignment=HorizontalAlignment.Left;
-        row.Children.Add(image);
-        var text=new StackPanel {Margin=new Thickness(52,0,0,0),VerticalAlignment=VerticalAlignment.Center};
-        caption.Margin=new Thickness(1,0,0,0);
-        text.Children.Add(value);text.Children.Add(caption);
+    StackPanel CreateWeatherRow() {
+        var row=new StackPanel {Orientation=Orientation.Horizontal,Height=60,
+            HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Bottom};
+        weatherIcon.Width=weatherIcon.Height=46;
+        row.Children.Add(weatherIcon);
+        var text=new StackPanel {MinWidth=54,Margin=new Thickness(9,-3,0,0),VerticalAlignment=VerticalAlignment.Center};
+        degrees.SmallSuffixLength=2;
+        degrees.HorizontalAlignment=city.HorizontalAlignment=HorizontalAlignment.Center;
+        city.Margin=new Thickness(0,-1,0,0);
+        text.Children.Add(degrees);
+        text.Children.Add(city);
         row.Children.Add(text);
         return row;
     }
     Grid CreateDayPanel() {
-        var left=new Grid {Width=LeftWidth,HorizontalAlignment=HorizontalAlignment.Left};
-        var timeRow=DayRow(clockIcon,clockText,dateText);
-        timeRow.VerticalAlignment=VerticalAlignment.Top;
-        var weatherRow=DayRow(weatherIcon,degrees,city);
-        weatherRow.VerticalAlignment=VerticalAlignment.Bottom;
+        // Center both rows within the same column, leaving the device gutter outside it.
+        const double dayWidth=144;
+        var left=new Grid {Width=dayWidth,HorizontalAlignment=HorizontalAlignment.Left};
+        var timeRow=new Canvas {Height=68,VerticalAlignment=VerticalAlignment.Top};
+        clockText.HorizontalAlignment=dateText.HorizontalAlignment=HorizontalAlignment.Center;
+        var timeLine=new Grid {Width=dayWidth,Height=60};
+        var dateLine=new Grid {Width=dayWidth,Height=22};
+        timeLine.Children.Add(clockText);
+        dateLine.Children.Add(dateText);
+        Canvas.SetTop(timeLine,-11);
+        Canvas.SetTop(dateLine,41);
+        timeRow.Children.Add(timeLine);
+        timeRow.Children.Add(dateLine);
+        var weatherRow=CreateWeatherRow();
         System.Windows.Automation.AutomationProperties.SetHelpText(weatherRow,
             "宣州气温由 Open-Meteo 提供，https://open-meteo.com/，CC BY 4.0，已取整。");
         left.Children.Add(timeRow);
@@ -92,11 +104,8 @@ internal class Widget : Window {
     }
     internal void UpdateClock(DateTime now) {
         string time=now.ToString("HH:mm",CultureInfo.InvariantCulture);
-        if(clockText.Text!=time) {
-            clockText.Text=time;
-            clockIcon.Source=DayArt.Clock(now);
-        }
-        string date=now.Month+"月"+now.Day+"日  周"+"日一二三四五六"[(int)now.DayOfWeek];
+        if(clockText.Text!=time)clockText.Text=time;
+        string date=now.Month+"月"+now.Day+"日   星期"+"日一二三四五六"[(int)now.DayOfWeek];
         if(dateText.Text!=date)dateText.Text=date;
         minuteTimer.Interval=TimeSpan.FromMilliseconds(60030-now.Second*1000-now.Millisecond);
     }

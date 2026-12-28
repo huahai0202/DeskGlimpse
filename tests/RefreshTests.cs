@@ -56,12 +56,14 @@ class RefreshTests {
         var now=new DateTime(2026,12,31,23,59,47);
         w.UpdateClock(now);
         Check(Field<SmoothText>(w,"clockText").Text=="23:59","24-hour clock");
-        var clock=Field<Image>(w,"clockIcon").Source;
+        var clock=Field<SmoothText>(w,"clockText");
+        Check(clock.FontSize==46 && clock.HorizontalAlignment==HorizontalAlignment.Center,"Digital clock layout");
+        var time=clock.Text;
         w.UpdateClock(now.AddSeconds(1));
-        Check(clock==Field<Image>(w,"clockIcon").Source,"Clock repainted during same minute");
+        Check(Object.ReferenceEquals(time,clock.Text),"Clock repainted during same minute");
         w.UpdateClock(now.AddSeconds(13));
         Check(Field<SmoothText>(w,"clockText").Text=="00:00" &&
-              Field<SmoothText>(w,"dateText").Text=="1月1日  周五","Date rollover");
+              Field<SmoothText>(w,"dateText").Text=="1月1日   星期五","Date rollover");
         var sample=ParseWeather("-3.5",71);
         w.PresentWeather(sample);
         Check(Field<SmoothText>(w,"degrees").Text=="-4°C" && Field<SmoothText>(w,"city").Text=="宣州  ·  雪","Winter reading");

@@ -26,24 +26,36 @@ internal static class DayArt {
         image.Freeze();
         return image;
     }
-    internal static ImageSource Clock(DateTime now) {
-        return Draw(delegate(DrawingContext dc) {
-            var center=new Point(22,22);
-            dc.DrawEllipse(null,Stroke("#FAFCFF",2.5),center,18,18);
-            dc.DrawLine(Stroke("#FAFCFF",2.7),center,Polar(now.Hour%12*5+now.Minute/12.0,8.5));
-            dc.DrawLine(Stroke("#70FFDB",2.4),center,Polar(now.Minute,12));
-            dc.DrawEllipse(Solid("#70FFDB"),null,center,1.8,1.8);
-        });
+    static RadialGradientBrush Pearl(string bright,string middle,string edge) {
+        var b=new RadialGradientBrush {GradientOrigin=new Point(.29,.15),
+            Center=new Point(.43,.37),RadiusX=.65,RadiusY=.68};
+        b.GradientStops.Add(new GradientStop(ColorOf(bright),0));
+        b.GradientStops.Add(new GradientStop(ColorOf(middle),.66));
+        b.GradientStops.Add(new GradientStop(ColorOf(edge),1));
+        return b;
     }
     static void Sun(DrawingContext dc) {
-        var ray=Stroke("#FFDC74",3);
-        for(double i=0;i<60;i+=7.5)dc.DrawLine(ray,Polar(i,15),Polar(i,19.5));
-        dc.DrawEllipse(Shade("#FFF8A1","#FF9B21"),Stroke("#FFF1A0",1),new Point(22,22),11.5,11.5);
+        var center=new Point(22,22);
+        var ray=Stroke("#FFD259",3.1);
+        var tip=Stroke("#FFF5AA",1.45);
+        for(double i=0;i<60;i+=7.5) {
+            dc.DrawLine(ray,Polar(i,15.6),Polar(i,19.1));
+            dc.DrawLine(tip,Polar(i,18.3),Polar(i,19.1));
+        }
+        dc.DrawEllipse(Pearl("#FFFDB5","#FFCF42","#FF8A18"),Stroke("#FFE991",1.1),center,11.9,11.9);
+        dc.DrawGeometry(null,Stroke("#AFFEFFFF",1.25),Geometry.Parse("M13.6,17 Q17,11 24,12.5"));
+    }
+    static void Star(DrawingContext dc,double x,double y,double r) {
+        dc.PushTransform(new MatrixTransform(r,0,0,r,x,y));
+        dc.DrawGeometry(Brushes.White,null,Geometry.Parse("M0,-1 Q.08,-.1 1,0 Q.08,.1 0,1 Q-.08,.1 -1,0 Q-.08,-.1 0,-1 Z"));
+        dc.Pop();
     }
     static void Moon(DrawingContext dc) {
-        dc.DrawGeometry(Shade("#FFFADC","#FFD47B"),null,Geometry.Parse(
-            "M 23,4 A 18,18 0 1 0 40,27 A 16,16 0 0 1 23,4 Z"));
-        dc.DrawGeometry(Brushes.White,null,Geometry.Parse("M32,6 L34,12 40,14 34,16 32,22 30,16 24,14 30,12Z"));
+        dc.DrawGeometry(Shade("#FFFCE3","#FFC95F"),Stroke("#FFF3BD",.9),Geometry.Parse(
+            "M21,4 A17.8,17.8 0 1 0 39,27 A16.3,16.3 0 0 1 21,4 Z"));
+        Star(dc,31,12,6.2);
+        Star(dc,24,19,2.8);
+        Star(dc,39,19.5,2.2);
     }
     internal static ImageSource Weather(Sky sky) {
         return Draw(delegate(DrawingContext dc) {
@@ -63,8 +75,8 @@ internal static class DayArt {
                 dc.Pop();
             }
             dc.PushTransform(new TranslateTransform(0,partly ? 8 : sky==Sky.Cloud ? 4 : -2));
-            dc.DrawGeometry(Shade("#FFFFFF","#B9D8F0"),Stroke("#F4FBFF",.9),Geometry.Parse(
-                "M11,31 A8,8 0 0 1 10.5,15 A11.5,11.5 0 0 1 32.5,14 A8.5,8.5 0 0 1 33,31 Z"));
+            dc.DrawGeometry(Pearl("#FFFFFF","#E0F1FF","#9EBFDF"),Stroke("#F4FBFF",.9),Geometry.Parse(
+                "M11,31 A8.1,8.1 0 0 1 10,14.85 A11.5,11.5 0 0 1 32,13.5 A8.8,8.8 0 1 1 33,31 Z"));
             dc.Pop();
             if(sky==Sky.Storm) {
                 dc.DrawGeometry(Solid("#FFD35F"),null,Geometry.Parse("M22,22 L14,34 21,34 18,43 30,29 23,29 28,22Z"));
@@ -74,8 +86,19 @@ internal static class DayArt {
             } else if(sky==Sky.Rain || sky==Sky.Snow) {
                 for(int x=12;x<=34;x+=11) {
                     int y=x==23 ? 38 : 35;
-                    if(sky==Sky.Snow)dc.DrawEllipse(Brushes.White,null,new Point(x,y),2.6,2.6);
-                    else dc.DrawLine(Stroke("#71D7FF",3),new Point(x,y-2),new Point(x-2,y+3));
+                    if(sky==Sky.Snow) {
+                        var flake=Stroke("#EEFAFF",1.3);
+                        for(int k=0;k<3;k++) {
+                            double a=k*Math.PI/3;
+                            double dx=Math.Sin(a)*3,dy=Math.Cos(a)*3;
+                            dc.DrawLine(flake,new Point(x-dx,y-dy),new Point(x+dx,y+dy));
+                        }
+                    } else {
+                        dc.PushTransform(new TranslateTransform(x,y));
+                        dc.DrawGeometry(Shade("#BDF5FF","#45B9FF"),null,
+                            Geometry.Parse("M0,-3 Q1,3 -1.6,4 A1.8,1.8 0 0 1 -3.6,1.2 Z"));
+                        dc.Pop();
+                    }
                 }
             }
         });
