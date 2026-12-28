@@ -17,7 +17,8 @@ internal static class VaderXbox {
         request[0]=0xa5; request[1]=0x10; request[14]=0xb5;
         return request;
     }
-    internal static int? Decode(byte[] message,int length) {
+    internal static int? Decode(byte[] message,int length,out bool externalPower) {
+        externalPower=false;
         if(message==null || length!=MessageSize || message.Length<length)return null;
         int p=ReportOffset;
         if(message[p+14]!=0xa5 || message[p+15]!=0x10)return null;
@@ -26,7 +27,12 @@ internal static class VaderXbox {
         int raw=message[p+23];
         // Model 91 also reports whole bars. Keep zero (missing) and
         // unverified status codes out of this conversion.
-        if(model==91 && raw>=1 && raw<=5)return raw*20;
+        if(model==91 && raw>=1 && raw<=5) {
+            // F4ACC: index 25 changed 1 -> 0 -> 1 on unplug/replug at four bars.
+            // This indicates a cable, not a measurement of charging current.
+            externalPower=message[p+25]==1;
+            return raw*20;
+        }
         // Reject missing values rather than treating them as empty/full.
         if(raw<98 || raw>114)return null;
         return (raw-98)*100/16;
@@ -48,7 +54,8 @@ internal static class VaderXbox {
     [DllImport("kernel32.dll")]
     static extern bool CancelIoEx(SafeFileHandle port,IntPtr ov);
 
-    internal static int? TryRead(out string reason) {
+    internal static int? TryRead(out string reason,out bool externalPower) {
+        externalPower=false;
         reason="飞智 Xbox 过滤驱动未运行或不可用";
         if(!Environment.Is64BitProcess)return null;
         try {
@@ -73,14 +80,15 @@ internal static class VaderXbox {
                     if(!DeviceIoControl(file,CanWrite,null,0,ready,4,out count,IntPtr.Zero) ||
                        BitConverter.ToInt32(ready,0)==0)return null;
                     reason="未收到匹配的黑武士 4 电量回复";
-                    return Receive(file,port);
+                    return Receive(file,port,out externalPower);
                 }
             }
         } catch(DllNotFoundException) {return null;}
           catch(EntryPointNotFoundException) {return null;}
     }
 
-    static int? Receive(SafeFileHandle file,SafeFileHandle port) {
+    static int? Receive(SafeFileHandle file,SafeFileHandle port,out bool externalPower) {
+        externalPower=false;
         // Queue the receive before sending. Ignore ordinary controller input.
         using(var done=new ManualResetEvent(false)) {
             int size=Marshal.SizeOf(typeof(NativeOverlapped));
@@ -108,7 +116,7 @@ internal static class VaderXbox {
                     pending=false;
                     if(!ok)return null;
                     Marshal.Copy(buffer,message,0,MessageSize);
-                    int? value=Decode(message,count);
+                    int? value=Decode(message,count,out externalPower);
                     if(value.HasValue)return value;
                 }
                 return null;

@@ -81,6 +81,37 @@ internal static class AudioDevices
         public string Name;
         public string Id;
         public int? Battery;
+        public bool Charging;
+        public string Service;
+    }
+
+    // A battery report must belong to this Bluetooth device, never the PC battery.
+    internal static bool IsCharging(Headset headset) {
+        if(headset==null||headset.Service==null)return false;
+        try {
+            uint node,type,len=16;
+            if(CM_Locate_DevNodeW(out node,headset.Service,0)!=0)return false;
+            var key=new PropertyKey{guid=new Guid("8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c"),index=2};
+            var bytes=new byte[16];
+            if(CM_Get_DevNode_PropertyW(node,ref key,out type,bytes,ref len,0)!=0||len!=16||type!=13)return false;
+            Guid container=new Guid(bytes);
+            if(container==Guid.Empty||container==new Guid("00000000-0000-0000-ffff-ffffffffffff"))return false;
+            const string property="System.Devices.ContainerId";
+            var query=Windows.Devices.Enumeration.DeviceInformation.FindAllAsync(
+                Windows.Devices.Power.Battery.GetDeviceSelector(),new[]{property});
+            for(int i=0;i<45&&query.Status==Windows.Foundation.AsyncStatus.Started;i++)System.Threading.Thread.Sleep(20);
+            if(query.Status!=Windows.Foundation.AsyncStatus.Completed)return false;
+            foreach(var dev in query.GetResults()) {
+                object value;
+                if(!dev.Properties.TryGetValue(property,out value)||!container.Equals(value))continue;
+                var read=Windows.Devices.Power.Battery.FromIdAsync(dev.Id);
+                for(int i=0;i<30&&read.Status==Windows.Foundation.AsyncStatus.Started;i++)System.Threading.Thread.Sleep(20);
+                if(read.Status!=Windows.Foundation.AsyncStatus.Completed)continue;
+                var battery=read.GetResults();
+                if(battery!=null&&battery.GetReport().Status==Windows.System.Power.BatteryStatus.Charging)return true;
+            }
+        }catch(Exception){ /* Classic Bluetooth often only publishes a percentage. */ }
+        return false;
     }
 
     internal static List<Headset> Connected() {
@@ -104,7 +135,7 @@ internal static class AudioDevices
                 if (result.Any(item=>item.Id==address)) continue;
                 int? level = services.OrderByDescending(id=>id.StartsWith(@"BTHENUM\{0000111E-"))
                                      .Select(Level).FirstOrDefault(b=>b.HasValue);
-                result.Add(new Headset{Id=address,Name=String.IsNullOrWhiteSpace(info.name)?"蓝牙耳机":info.name,Battery=level});
+                result.Add(new Headset{Id=address,Service=services.First(),Name=String.IsNullOrWhiteSpace(info.name)?"蓝牙耳机":info.name,Battery=level});
             } while (BluetoothFindNextDevice(iterator,ref info));
         } finally { BluetoothFindDeviceClose(iterator); }
         return result.OrderByDescending(h=>h.Battery.HasValue).ThenBy(h=>h.Name).ToList();

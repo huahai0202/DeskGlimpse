@@ -23,15 +23,29 @@ internal static class Gamepad {
         return busName.IndexOf("Flydigi",StringComparison.OrdinalIgnoreCase)>=0 &&
                busName.Replace(" ","").IndexOf("VADER4",StringComparison.OrdinalIgnoreCase)>=0;
     }
+    internal enum PowerState { Normal, Charging, Full }
+
     internal sealed class Sample {
+        static readonly string[] Levels = { "空", "低", "中", "满" };
+        // In wired mode the F4ACC reports bars, not charge current.
+        // A full reading wins over a stale Windows "charging" flag.
+        internal PowerState Power {
+            get {
+                if (Connection != State.Connected) return PowerState.Normal;
+                if (Percent == 100 && (ExternalPower || Charging)) return PowerState.Full;
+                if (Charging || (ExternalPower && Percent < 100)) return PowerState.Charging;
+                return PowerState.Normal;
+            }
+        }
+
         internal readonly State Connection;
         internal readonly int? Percent;
         internal readonly int? Level;
-        internal bool VendorXbox;
+        internal bool VendorXbox,Charging,ExternalPower;
         internal string FilterStatus;
         internal string XboxLevel {
             get { return !Level.HasValue ? null :
-                new[]{"空","低","中","满"}[Level.Value]; }
+                Levels[Level.Value]; }
         }
         internal static Sample FromXbox(int? percent,byte type,byte level) {
             // Only ALKALINE and NIMH have meaningful XInput levels.
@@ -41,9 +55,10 @@ internal static class Gamepad {
             return new Sample(State.Connected,null,band);
         }
         internal Sample(State connection, int? percent=null,int? level=null) {
-            Level=level;
-            Connection=connection;
-            Percent=connection==State.Connected ? percent : null;
+            Connection = connection;
+            if (connection != State.Connected) return;
+            if (percent >= 0 && percent <= 100) Percent = percent;
+            else if (level >= 0 && level < Levels.Length) Level = level;
         }
     }
 
@@ -54,7 +69,8 @@ internal static class Gamepad {
 
     // Only show what Windows reports. XInput's coarse "full" cannot establish
     // a percentage. Some USB receivers always report 1000/1000 through WGI.
-    static int? SystemPercent() {
+    static int? SystemPercent(out bool charging) {
+        charging=false;
         var all=Windows.Gaming.Input.RawGameController.RawGameControllers;
         if(all.Count==0) {
             // The first WinRT enumeration completes asynchronously.
@@ -65,6 +81,7 @@ internal static class Gamepad {
         if(matching.Length!=1) return null;
         var report=matching[0].TryGetBatteryReport();
         if(report==null || report.Status==Windows.System.Power.BatteryStatus.NotPresent) return null;
+        charging=report.Status==Windows.System.Power.BatteryStatus.Charging;
         return PercentOf(report.RemainingCapacityInMilliwattHours,report.FullChargeCapacityInMilliwattHours);
     }
 
@@ -73,16 +90,19 @@ internal static class Gamepad {
         var state=Read(out slot);
         if(state==State.Connected) {
             string reason;
-            int? vendor=VaderXbox.TryRead(out reason);
-            if(vendor.HasValue)return new Sample(state,vendor) { VendorXbox=true };
+            bool externalPower;
+            int? vendor=VaderXbox.TryRead(out reason,out externalPower);
             int? percent=null;
-            try { percent=SystemPercent(); } catch(Exception) { /* WinRT unavailable */ }
+            bool charging=false;
+            try { percent=SystemPercent(out charging); } catch(Exception) { /* WinRT unavailable */ }
+            if(vendor.HasValue)return new Sample(state,vendor) { VendorXbox=true,Charging=charging,ExternalPower=externalPower };
             Battery battery=new Battery();
             try {
                 if(XInputGetBatteryInformation(slot,0,out battery)!=0)battery=new Battery();
             } catch(EntryPointNotFoundException) {} catch(DllNotFoundException) {}
             var fallback=Sample.FromXbox(percent,battery.Type,battery.Level);
             fallback.FilterStatus=reason;
+            fallback.Charging=charging;
             return fallback;
         }
         return new Sample(state);

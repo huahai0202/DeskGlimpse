@@ -66,7 +66,7 @@ class RefreshTests {
               Field<SmoothText>(w,"dateText").Text=="1月1日   星期五","Date rollover");
         var sample=ParseWeather("-3.5",71);
         w.PresentWeather(sample);
-        Check(Field<SmoothText>(w,"degrees").Text=="-4°C" && Field<SmoothText>(w,"city").Text=="宣州  ·  雪","Winter reading");
+        Check(Field<SmoothText>(w,"degrees").Text=="-4°C" && Field<SmoothText>(w,"city").Text=="宣州  ·  小雪","Winter reading");
         var utc=new DateTimeOffset(2026,12,28,4,15,0,TimeSpan.Zero);
         Check(sample.Fresh(utc) && !sample.Fresh(utc.AddMinutes(45)),"Timestamp and expiration");
         var bytes=WeatherBytes("11.5",0);
@@ -85,19 +85,21 @@ class RefreshTests {
     }
     [STAThread]
     static int Main() {
-        var w=new Widget();
+        var w=new Widget(new Preferences());
         try {
             CheckText();
             CheckDay(w);
             var h=new AudioDevices.Headset {Name="Test",Battery=80};
-            var dot=Field<Ellipse>(w,"dot");
-            var padDot=Field<Ellipse>(w,"padDot");
-            var status=Field<SmoothText>(w,"status");
-            var padState=Field<SmoothText>(w,"padState");
+            var dot=w.audioRow.Dot;
+            var padDot=w.padRow.Dot;
+            var status=w.audioRow.Status;
+            var padState=w.padRow.Status;
             CheckNoHover(w);
-            Check(w.ContextMenu!=null && w.ContextMenu.Items.Count==1,"Exit menu");
-            var fill=Field<Border>(w,"fill");
-            var padFill=Field<Border>(w,"padFill");
+            Check(w.ContextMenu!=null && w.ContextMenu.Items.Count==2,"Two menu items");
+            Check((string)((MenuItem)w.ContextMenu.Items[0]).Header=="设置" &&
+                  (string)((MenuItem)w.ContextMenu.Items[1]).Header=="退出","Settings followed by Exit");
+            var fill=w.audioRow.Fill;
+            var padFill=w.padRow.Fill;
             w.Present(h,null);
             w.PresentPad(Pad(80));
             var a=dot.Fill;
@@ -135,7 +137,7 @@ class RefreshTests {
             w.PresentPad(Pad(80));
             Check(status.Text=="已连接" && padState.Text=="已连接" && padFill.Width>0,"Reconnect");
             w.PresentPad(Gamepad.Sample.FromXbox(100,2,1));
-            Check(Field<SmoothText>(w,"padNumber").Text=="低","Fallback level");
+            Check(w.padRow.Number.Text=="低","Fallback level");
             w.Present(null,"读取失败");
             CheckNoHover(w);
             Console.WriteLine("Refresh behavior passed");

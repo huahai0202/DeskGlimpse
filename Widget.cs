@@ -4,18 +4,16 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Effects;
-using System.Windows.Shapes;
 using System.Windows.Threading;
 using System.Threading.Tasks;
 using System.Reflection;
 using System.Globalization;
 
 [assembly: AssemblyTitle("耳机电量")]
-[assembly: AssemblyDescription("时间、宣州天气、蓝牙耳机与飞智手柄电量")]
-[assembly: AssemblyVersion("2.8.4.0")]
+[assembly: AssemblyDescription("时间、天气、蓝牙耳机与飞智手柄电量")]
+[assembly: AssemblyVersion("3.2.7.0")]
 
-internal class Widget : Window {
+internal partial class Widget : Window {
     static SolidColorBrush Ink(string hex) {
         var b=(SolidColorBrush)new BrushConverter().ConvertFromString(hex);
         b.Freeze(); return b;
@@ -27,30 +25,14 @@ internal class Widget : Window {
         return new SmoothText {FontSize=size,Foreground=Ink(color),FontWeight=weight,
             VerticalAlignment=VerticalAlignment.Center};
     }
-    readonly SmoothText name=Label(15,"#FFFFFF",FontWeights.Bold);
-    readonly SmoothText status=Label(12,"#FFFFFF",FontWeights.SemiBold);
-    readonly SmoothText number=Label(28,"#FFFFFF",FontWeights.SemiBold);
-    readonly SmoothText unit=Label(15,"#FFFFFF",FontWeights.Bold);
-    readonly Ellipse dot=new Ellipse {Width=6,Height=6,Margin=new Thickness(0,1,6,0)};
-    readonly Border fill=new Border {CornerRadius=new CornerRadius(3),HorizontalAlignment=HorizontalAlignment.Left};
-    readonly Image buds=new Image();
-    string audioAccent;
     readonly DispatcherTimer timer=new DispatcherTimer {Interval=TimeSpan.FromSeconds(15)};
     bool busy,closing;
 
     readonly DispatcherTimer padTimer=new DispatcherTimer {Interval=TimeSpan.FromSeconds(5)};
-    readonly Image padIcon=new Image();
-    readonly StackPanel padSub=new StackPanel {Orientation=Orientation.Horizontal,Margin=new Thickness(1,2,0,0)};
-    readonly SmoothText padState=Label(12,"#FFFFFF",FontWeights.SemiBold);
-    readonly SmoothText padNumber=Label(28,"#FFFFFF",FontWeights.SemiBold);
-    readonly SmoothText padUnit=Label(15,"#FFFFFF",FontWeights.Bold);
-    readonly Border padFill=new Border {CornerRadius=new CornerRadius(3),HorizontalAlignment=HorizontalAlignment.Left};
-    readonly Ellipse padDot=new Ellipse {Width=6,Height=6,Margin=new Thickness(0,1,6,0)};
-    readonly Grid padRow=new Grid {Height=60,Width=216,Margin=new Thickness(0,16,0,0)};
     bool pollingPad;
     string headphoneTitle="耳机电量";
 
-    const double LeftWidth=180, ContentWidth=LeftWidth+216;
+    const double DayWidth=144;
     readonly Image weatherIcon=new Image();
     readonly SmoothText clockText=Label(46,"#FFFFFF",FontWeights.SemiBold);
     readonly SmoothText dateText=Label(13,"#F5FAFF",FontWeights.SemiBold);
@@ -80,25 +62,24 @@ internal class Widget : Window {
     }
     Grid CreateDayPanel() {
         // Center both rows within the same column, leaving the device gutter outside it.
-        const double dayWidth=144;
-        var left=new Grid {Width=dayWidth,HorizontalAlignment=HorizontalAlignment.Left};
-        var timeRow=new Canvas {Height=68,VerticalAlignment=VerticalAlignment.Top};
+        var left=dayPanel;
+        timeRow=new Canvas {Height=68,VerticalAlignment=VerticalAlignment.Top};
         clockText.HorizontalAlignment=dateText.HorizontalAlignment=HorizontalAlignment.Center;
-        var timeLine=new Grid {Width=dayWidth,Height=60};
-        var dateLine=new Grid {Width=dayWidth,Height=22};
+        var timeLine=new Grid {Width=DayWidth,Height=60};
+        var dateLine=new Grid {Width=DayWidth,Height=22};
         timeLine.Children.Add(clockText);
         dateLine.Children.Add(dateText);
         Canvas.SetTop(timeLine,-11);
         Canvas.SetTop(dateLine,41);
         timeRow.Children.Add(timeLine);
         timeRow.Children.Add(dateLine);
-        var weatherRow=CreateWeatherRow();
+        weatherRow=CreateWeatherRow();
         System.Windows.Automation.AutomationProperties.SetHelpText(weatherRow,
-            "宣州气温由 Open-Meteo 提供，https://open-meteo.com/，CC BY 4.0，已取整。");
+            "天气由 Open-Meteo 提供，https://open-meteo.com/，CC BY 4.0，已取整。");
         left.Children.Add(timeRow);
         left.Children.Add(weatherRow);
         UpdateClock(DateTime.Now);
-        weather=XuanchengWeather.Cached();
+        weather=XuanchengWeather.Cached(options);
         PresentWeather(weather);
         return left;
     }
@@ -113,12 +94,13 @@ internal class Widget : Window {
         var sky=value==null ? XuanchengWeather.Sky.Unknown : value.Icon;
         if(shownSky!=sky) {
             shownSky=sky;
-            weatherIcon.Source=DayArt.Weather(sky);
+            StartSky(sky);
         }
         string t=(value==null ? "—" : value.Degrees.ToString(CultureInfo.InvariantCulture))+"°C";
-        string label=value==null || value.Description=="" ? "宣州" : "宣州  ·  "+value.Description;
+        string label=value==null || value.Description=="" ? options.City : options.City+"  ·  "+value.Description;
         if(degrees.Text!=t)degrees.Text=t;
         if(city.Text!=label)city.Text=label;
+        UpdateSummary(value);
     }
     internal static TimeSpan RetryDelay(int failures) {
         return TimeSpan.FromSeconds(failures==1 ? 3 : failures==2 ? 10 :
@@ -126,7 +108,7 @@ internal class Widget : Window {
     }
     void ScheduleRetry() {
         weatherRetry.Stop();
-        if(!timer.IsEnabled || failures==0 || closing)return;
+        if((!timer.IsEnabled&&!committed.Alerts) || !committed.Weather || failures==0 || closing)return;
         var wait=nextWeather-DateTimeOffset.UtcNow;
         weatherRetry.Interval=wait>TimeSpan.Zero ? wait : TimeSpan.FromMilliseconds(100);
         weatherRetry.Start();
@@ -134,10 +116,11 @@ internal class Widget : Window {
     async void RefreshDay(bool manual=false) {
         if(closing)return;
         UpdateClock(DateTime.Now);
+        if(!committed.Weather)return;
         var now=DateTimeOffset.UtcNow;
         if(weather!=null && !weather.Fresh(now)) {
             weather=null;
-            PresentWeather(null);
+            PresentWeather(DisplayedWeather);
             nextWeather=now;
         }
         if(fetching)return;
@@ -149,104 +132,68 @@ internal class Widget : Window {
         weatherRetry.Stop();
         fetching=true;
         lastAttempt=now;
-        if(weather==null && failures==0)city.Text="宣州  ·  获取中";
-        XuanchengWeather read=null;
-        try {read=await Task.Run(()=>XuanchengWeather.Fetch());}
-        catch(Exception) { /* Keep the clock and device readings available offline. */ }
-        finally {fetching=false;}
-        if(closing)return;
-        now=DateTimeOffset.UtcNow;
-        if(read!=null && read.Fresh(now)) {
-            weather=read;
-            PresentWeather(read);
-            failures=0;
-            nextWeather=now.AddMinutes(15);
-        } else {
-            if(weather==null || !weather.Fresh(now)) {
-                if(weather!=null)PresentWeather(null);
-                weather=null;
-                if(city.Text!="宣州  ·  重试中")city.Text="宣州  ·  重试中";
+        if(!PreviewingCity&&weather==null && failures==0)city.Text=committed.City+"  ·  获取中";
+        var requested = committed;
+        XuanchengWeather read = null;
+        try {
+            read = await Task.Run(() => XuanchengWeather.Fetch(requested));
+        } catch (Exception ex) {
+            System.Diagnostics.Trace.TraceWarning("Forecast: {0}", ex.Message);
+        } finally {
+            fetching = false;
+        }
+        CompleteForecast(requested, read, DateTimeOffset.UtcNow);
+    }
+
+    void CompleteForecast(Preferences requested, XuanchengWeather read, DateTimeOffset now) {
+        if (closing || !committed.Weather) return;
+        // Saving unrelated settings creates a new Preferences instance. Only
+        // discard results for a different location, even when alerts run hidden.
+        if (requested.Coordinates != committed.Coordinates) {
+            if (timer.IsEnabled || committed.Alerts) RefreshDay();
+            return;
+        }
+        if (read != null && read.Fresh(now)) {
+            weather = read;
+            failures = 0;
+            nextWeather = now.AddMinutes(committed.WeatherMinutes);
+            PresentWeather(DisplayedWeather);
+            return;
+        }
+
+        if (weather == null || !weather.Fresh(now)) {
+            weather = null;
+            if (!PreviewingCity) {
+                PresentWeather(null);
+                city.Text = committed.City + "  ·  重试中";
             }
-            nextWeather=now+RetryDelay(++failures);
-            ScheduleRetry();
         }
-    }
-
-    void CreatePadRow() {
-        padIcon.Width=50;
-        padIcon.Height=35;
-        padIcon.HorizontalAlignment=HorizontalAlignment.Left;
-        padIcon.VerticalAlignment=VerticalAlignment.Center;
-        padIcon.Margin=new Thickness(-5,0,0,0);
-        padIcon.Source=VaderArt.Render(400,true);
-        RenderOptions.SetBitmapScalingMode(padIcon,BitmapScalingMode.HighQuality);
-        var head=new Grid {Height=40,VerticalAlignment=VerticalAlignment.Top};
-        head.Children.Add(padIcon);
-        padRow.Children.Add(head);
-        var title=Label(15,"#FFFFFF",FontWeights.Bold);
-        title.Text="黑武士4";
-        var text=new StackPanel {Margin=new Thickness(53,0,0,0),VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Left};
-        text.Children.Add(title);
-        padSub.Children.Add(padDot);
-        padSub.Children.Add(padState);
-        text.Children.Add(padSub);
-        head.Children.Add(text);
-        var right=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center};
-        padUnit.Text="%";padUnit.Margin=new Thickness(2,9,0,0);
-        right.Children.Add(padNumber);
-        right.Children.Add(padUnit);
-        head.Children.Add(right);
-        var meter=new Grid {Height=5,VerticalAlignment=VerticalAlignment.Bottom};
-        meter.Children.Add(new Border {CornerRadius=new CornerRadius(3),Background=Ink("#C4EBF3F9")});
-        meter.Children.Add(padFill);
-        padRow.Children.Add(meter);
-        PresentPad(new Gamepad.Sample(Gamepad.State.Checking));
-    }
-
-    internal void PresentPad(Gamepad.Sample sample) {
-        var state=sample.Connection;
-        var p=sample.Percent;
-        string band=sample.XboxLevel;
-        bool online=state==Gamepad.State.Connected;
-        string connection=online ? "已连接" :
-            state==Gamepad.State.Detected ? "已识别" : state==Gamepad.State.Offline ? "未连接" :
-            state==Gamepad.State.Checking ? "检测中" : "状态未知";
-        string accent=!online ? (state==Gamepad.State.Detected ? "#FFD181" : "#DCE6EF") :
-            p<=10 ? "#FF817D" : p<=20 ? "#FFCB70" : "#75FFD6";
-        // Replacing an identical brush also invalidates the shared shadow.
-        // Keep the connection indicator independent of battery refreshes.
-        if(padState.Text!=connection) {
-            padState.Text=connection;
-            padIcon.Opacity=online ? 1.0 : .66;
-            padDot.Fill=online ? Ink("#75FFD6") : Ink(accent);
-        }
-        string reading=p.HasValue ? p.Value.ToString() : (band ?? "—");
-        if(padNumber.Text!=reading) {
-            padNumber.Text=reading;
-            padNumber.Foreground=Ink(band=="空" ? "#FF817D" : band=="低" ? "#FFCB70" : "#FAFCFF");
-            padUnit.Visibility=p.HasValue ? Visibility.Visible : Visibility.Collapsed;
-            padFill.Background=Gradient(p<=10 ? "#FF606C" : p<=20 ? "#FF9857" : "#38CDBA",accent,0);
-            padFill.Width=band==null ? p.GetValueOrDefault()*2.16 : sample.Level.Value*72;
-        }
-        UpdateTitle();
-    }
-    void UpdateTitle() {
-        string title=headphoneTitle+"  ·  黑武士4 "+padState.Text+
-            (padUnit.Visibility==Visibility.Visible ? " "+padNumber.Text+"%" : padNumber.Text=="—" ? "" : " 电量"+padNumber.Text);
-        if(Title!=title) Title=title;
+        nextWeather = now + RetryDelay(++failures);
+        ScheduleRetry();
     }
 
     async void RefreshPad() {
-        if(pollingPad || closing) return;
-        pollingPad=true;
+        if(!options.Pad || pollingPad || closing) return;
+        pollingPad = true;
+        Gamepad.Sample result;
         try {
-            var result=await Task.Run(()=>Gamepad.Measure());
-            if(!closing) PresentPad(result);
-        } finally {pollingPad=false;}
+            result = await Task.Run(() => Gamepad.Measure());
+        } catch (Exception ex) {
+            System.Diagnostics.Trace.TraceWarning("Gamepad: {0}", ex.Message);
+            result = new Gamepad.Sample(Gamepad.State.Unknown);
+        } finally {
+            pollingPad = false;
+        }
+        if (!closing && options.Pad) PresentPad(result);
     }
     void RefreshAll() { RefreshPad(); RefreshData(); RefreshDay(true); }
 
-    internal Widget() {
+    internal Widget() : this(Preferences.Load(), true) {}
+
+    internal Widget(Preferences initial, bool persistRain = false) {
+        this.persistRain = persistRain;
+        rain = persistRain ? RainNoticeStore.Load(initial.Coordinates) : new RainNotice(initial.Coordinates);
+        committed=options=initial;
         Title="耳机电量";
         WindowStyle=WindowStyle.None;
         ResizeMode=ResizeMode.NoResize;
@@ -254,7 +201,7 @@ internal class Widget : Window {
         Background=Brushes.Transparent;
         ShowInTaskbar=false;
         ShowActivated=false;
-        Width=ContentWidth+18; Height=154;
+        Width=414; Height=154;
         UseLayoutRounding=true;
         SnapsToDevicePixels=true;
         TextOptions.SetTextFormattingMode(this,TextFormattingMode.Ideal);
@@ -262,73 +209,41 @@ internal class Widget : Window {
         TextOptions.SetTextHintingMode(this,TextHintingMode.Fixed);
         WindowStartupLocation=WindowStartupLocation.Manual;
         FontFamily=new FontFamily("Segoe UI, Microsoft YaHei UI");
-        var layout=new Grid {Width=216,Height=60};
-        var top=new Grid {Height=40,VerticalAlignment=VerticalAlignment.Top};
-        buds.Width=50;buds.Height=33;
-        buds.Margin=new Thickness(-5,0,0,0);
-        buds.HorizontalAlignment=HorizontalAlignment.Left;
-        buds.VerticalAlignment=VerticalAlignment.Center;
-        buds.Source=EarbudArt.Render(400,true);
-        RenderOptions.SetBitmapScalingMode(buds,BitmapScalingMode.HighQuality);
-        top.Children.Add(buds);
-        var text=new StackPanel {Margin=new Thickness(53,0,0,0),HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Center};
-        text.Children.Add(name);
-        var sub=new StackPanel {Orientation=Orientation.Horizontal,Margin=new Thickness(1,2,0,0)};
-        sub.Children.Add(dot);sub.Children.Add(status);text.Children.Add(sub);
-        top.Children.Add(text);
-        var readout=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center};
-        unit.Text="%";unit.Margin=new Thickness(2,9,0,0);
-        readout.Children.Add(number);readout.Children.Add(unit);
-        top.Children.Add(readout);
-        layout.Children.Add(top);
-        var meter=new Grid {Height=5,VerticalAlignment=VerticalAlignment.Bottom};
-        meter.Children.Add(new Border {CornerRadius=new CornerRadius(3),Background=Ink("#C4EBF3F9")});
-        meter.Children.Add(fill);
-        layout.Children.Add(meter);
-        // Keep all empty pixels clear. Shadows follow only the glyphs and meter.
-        CreatePadRow();
-        var devices=new StackPanel {Width=216,HorizontalAlignment=HorizontalAlignment.Right};
-        devices.Children.Add(layout);
-        devices.Children.Add(padRow);
-        var rows=new Grid {Width=ContentWidth,Height=136};
-        rows.Children.Add(CreateDayPanel());
-        rows.Children.Add(devices);
-        // Blur only the mask to avoid a hard duplicate at glyph edges. Keep the foreground
-        // outside all effect surfaces, snapped to the physical pixel grid.
-        var layers=new Grid {Width=ContentWidth,Height=136,Margin=new Thickness(9),SnapsToDevicePixels=true};
-        // Reserve space for the icon overhang in whole pixels at 100/125/150% DPI.
-        const double bleed=8;
-        var shadow=new Rectangle {
-            IsHitTestVisible=false,Margin=new Thickness(-bleed,0,0,0),
-            Fill=Ink("#F307101C"),OpacityMask=new VisualBrush(rows) {AutoLayoutContent=false,Stretch=Stretch.Fill,
-                ViewboxUnits=BrushMappingMode.Absolute,Viewbox=new Rect(-bleed,0,ContentWidth+bleed,136)},
-            RenderTransform=new TranslateTransform(0,.8),
-            Effect=new BlurEffect {Radius=4.5,RenderingBias=RenderingBias.Quality}
+        audioRow = new DeviceRow(EarbudArt.Render(400, true), 33, .7);
+        padRow = new DeviceRow(VaderArt.Render(400, true), 35, .66);
+        padRow.TitleText.Text = "黑武士4";
+        PresentPad(new Gamepad.Sample(Gamepad.State.Checking));
+        CreateDayPanel();
+        BuildDashboard();
+        var configure=new MenuItem {Header="设置",Padding=new Thickness(6,5,20,5)};
+        var exit=new MenuItem {Header="退出",Padding=configure.Padding};
+        configure.Click+=delegate {
+            ContextMenu.IsOpen=false;
+            Dispatcher.BeginInvoke(new Action(delegate {if(!closing)OpenSettings();}));
         };
-        layers.Children.Add(shadow);
-        layers.Children.Add(rows);
-        Content=layers;
-        var exit=new MenuItem {Header="退出",Padding=new Thickness(5,6,14,6)};
         exit.Click+=delegate {Close();};
         ContextMenu=new ContextMenu {FontSize=13,HasDropShadow=true};
+        ContextMenu.Items.Add(configure);
         ContextMenu.Items.Add(exit);
         MouseLeftButtonDown+=delegate(object sender,MouseButtonEventArgs e) {
-            if(e.ClickCount==2) RefreshAll();
+            if(e.ClickCount==2)RefreshAll();
             e.Handled=true;
         };
         SystemParameters.StaticPropertyChanged+=SettingsChanged;
         timer.Tick+=delegate {RefreshData();};
         padTimer.Tick+=delegate {RefreshPad();};
-        minuteTimer.Tick+=delegate {RefreshDay();};
+        minuteTimer.Tick+=delegate {CheckTone(false);RefreshDay();UpdateSummary(DisplayedWeather);};
         weatherRetry.Tick+=delegate {weatherRetry.Stop();RefreshDay();};
-        Closing+=delegate {closing=true;};
+        Closing+=delegate {closing=true;StopDashboard();};
         Closed+=delegate {timer.Stop();padTimer.Stop();minuteTimer.Stop();weatherRetry.Stop();SystemParameters.StaticPropertyChanged-=SettingsChanged;};
         Present(null,"正在读取");
+        ApplyPreferences(options);
         PositionWidget();
     }
 
     void SettingsChanged(object sender,System.ComponentModel.PropertyChangedEventArgs e) {
-        if(e.PropertyName=="WorkArea") Dispatcher.BeginInvoke(new Action(PositionWidget));
+        if(e.PropertyName=="WorkArea"||e.PropertyName=="DesktopWallpaper"||e.PropertyName=="ClientAreaAnimation")
+            Dispatcher.BeginInvoke(new Action(delegate {if(!closing){ArrangeDashboard();CheckTone(true);SetMotion();}}));
     }
     internal void PositionWidget() {
         var area=SystemParameters.WorkArea;
@@ -337,51 +252,31 @@ internal class Widget : Window {
         if(double.IsNaN(Top) || Math.Abs(Top-y)>.75) Top=y;
     }
 
-    internal void Present(AudioDevices.Headset item,string message) {
-        int? p=item==null ? null : item.Battery;
-        string label=item==null ? "蓝牙耳机" : item.Name;
-        if(name.Text!=label) name.Text=label;
-        string connection=item==null ? message : !p.HasValue ? "未上报电量" : p<=20 ? "电量低" : "已连接";
-        if(status.Text!=connection) {
-            status.Text=connection;
-            buds.Opacity=item==null ? .7 : 1;
-        }
-        string reading=p.HasValue ? p.Value.ToString() : "—";
-        if(number.Text!=reading) {
-            name.MaxWidth=p==100 ? 88 : (p.HasValue ? 102 : 116);
-            number.Text=reading;
-            unit.Visibility=p.HasValue ? Visibility.Visible : Visibility.Collapsed;
-            fill.Width=p.GetValueOrDefault()*2.16;
-        }
-        string accent=!p.HasValue ? "#E4EBF3" : p<=10 ? "#FF817D" : p<=20 ? "#FFCB70" : "#75FFD6";
-        if(audioAccent!=accent) {
-            audioAccent=accent;
-            var tone=Ink(accent);
-            dot.Fill=tone;
-            status.Foreground=p<=20 ? tone : Ink("#FAFCFF");
-            number.Foreground=p.HasValue ? Ink("#FAFCFF") : Ink("#E4EBF3");
-            fill.Background=Gradient(p<=10 ? "#FF606C" : p<=20 ? "#FF9857" : "#38CDBA",accent,0);
-        }
-        string info=item==null ? message : item.Name+"  "+(p.HasValue ? number.Text+"%" : "未上报电量");
-        headphoneTitle="耳机电量 · "+info; UpdateTitle();
-    }
-
     internal void SetReadingEnabled(bool enabled) {
         if(closing || timer.IsEnabled==enabled) return;
-        if(enabled) { timer.Start(); padTimer.Start(); RefreshPad(); RefreshData(); RefreshDay(); minuteTimer.Start(); }
-        else { timer.Stop(); padTimer.Stop(); minuteTimer.Stop();weatherRetry.Stop(); }
+        if(enabled) { timer.Start();CheckTone(true); padTimer.Start(); RefreshPad(); RefreshData(); RefreshDay(); minuteTimer.Start(); }
+        else { timer.Stop(); padTimer.Stop(); minuteTimer.IsEnabled=committed.Weather&&committed.Alerts;if(!minuteTimer.IsEnabled)weatherRetry.Stop(); }
+        SetMotion();
     }
 
     async void RefreshData() {
-        if(busy || closing) return;
-        busy=true;
+        if(!options.Audio || busy || closing) return;
+        busy = true;
+        AudioDevices.Headset device = null;
+        string message = "未连接";
         try {
-            var device=await Task.Run(()=>AudioDevices.Connected().FirstOrDefault());
-            if(!closing) Present(device,"未连接");
-        } catch(Exception) {
-            if(closing) return;
-            Present(null,"读取失败");
-        } finally {busy=false;}
+            device = await Task.Run(delegate {
+                var selected = AudioDevices.Connected().FirstOrDefault();
+                if (selected != null) selected.Charging = AudioDevices.IsCharging(selected);
+                return selected;
+            });
+        } catch (Exception ex) {
+            System.Diagnostics.Trace.TraceWarning("Headset: {0}", ex.Message);
+            message = "读取失败";
+        } finally {
+            busy = false;
+        }
+        if (!closing && options.Audio) Present(device, message);
     }
 
     [STAThread]
