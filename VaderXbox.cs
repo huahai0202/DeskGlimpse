@@ -24,6 +24,9 @@ internal static class VaderXbox {
         int model=message[p+16];
         if(model!=85 && model!=91 && model!=105)return null; // F4, F4ACC, F4_JL
         int raw=message[p+23];
+        // Model 91 also reports whole bars. Keep zero (missing) and
+        // unverified status codes out of this conversion.
+        if(model==91 && raw>=1 && raw<=5)return raw*20;
         // Reject missing values rather than treating them as empty/full.
         if(raw<98 || raw>114)return null;
         return (raw-98)*100/16;
@@ -49,7 +52,7 @@ internal static class VaderXbox {
         reason="飞智 Xbox 过滤驱动未运行或不可用";
         if(!Environment.Is64BitProcess)return null;
         try {
-            using(var file=CreateFile(@"\\.\XboxFilter",0x10000000,0,IntPtr.Zero,3,0x80,IntPtr.Zero)) {
+            using(var file=CreateFile(@"\\.\XboxFilter",0xc0000000,0,IntPtr.Zero,3,0x80,IntPtr.Zero)) {
                 if(file.IsInvalid) {
                     int error=Marshal.GetLastWin32Error();
                     if(error==5)reason="飞智驱动拒绝访问";
@@ -58,8 +61,11 @@ internal static class VaderXbox {
                 }
                 SafeFileHandle port;
                 reason="无法连接飞智驱动消息端口";
-                if(FilterConnectCommunicationPort(@"\XboxFilterPort",0,IntPtr.Zero,0,IntPtr.Zero,out port)!=0)
+                int hr=FilterConnectCommunicationPort(@"\XboxFilterPort",0,IntPtr.Zero,0,IntPtr.Zero,out port);
+                if(hr!=0) {
+                    if(hr==unchecked((int)0x80070005))reason="驱动消息端口拒绝访问，请以管理员身份运行小组件。";
                     return null;
+                }
                 using(port) {
                     int count;
                     byte[] ready=new byte[4];

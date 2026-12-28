@@ -26,14 +26,12 @@ internal static class Gamepad {
     internal sealed class Sample {
         internal readonly State Connection;
         internal readonly int? Percent;
-        internal readonly bool Direct;
         internal readonly int? Level;
         internal readonly DateTime When=DateTime.UtcNow;
-        internal bool Cached;
         internal bool VendorXbox;
         internal string FilterStatus;
         internal string XboxLevel {
-            get { return Direct || !Level.HasValue ? null :
+            get { return !Level.HasValue ? null :
                 new[]{"空","低","中","满"}[Level.Value]; }
         }
         internal static Sample FromXbox(int? percent,byte type,byte level) {
@@ -41,15 +39,10 @@ internal static class Gamepad {
             // Reject the common 1000/1000 receiver placeholder even when wired.
             if(percent>=0 && percent<100)return new Sample(State.Connected,percent);
             int? band=(type==2 || type==3) && level<=3 ? (int?)level : null;
-            return new Sample(State.Connected,null,false,band);
+            return new Sample(State.Connected,null,band);
         }
-        internal bool Charging {get {return Direct && Level==6;}}
-        internal static Sample FromHid(int? level) {
-            if(!level.HasValue || level<0 || level>6)return new Sample(State.Detected,null,true);
-            return new Sample(State.Connected,level==6 ? (int?)null : level*20,true,level);
-        }
-        internal Sample(State connection, int? percent=null,bool direct=false,int? level=null) {
-            Direct=direct;Level=level;
+        internal Sample(State connection, int? percent=null,int? level=null) {
+            Level=level;
             Connection=connection;
             Percent=connection==State.Connected ? percent : null;
         }
@@ -76,11 +69,7 @@ internal static class Gamepad {
         return PercentOf(report.RemainingCapacityInMilliwattHours,report.FullChargeCapacityInMilliwattHours);
     }
 
-    internal static Sample Measure(bool refresh=false) {
-        try {
-            var hid=VaderHid.TryRead(refresh);
-            if(hid!=null)return hid;
-        } catch(Exception) {return new Sample(State.Unknown);}
+    internal static Sample Measure() {
         uint slot;
         var state=Read(out slot);
         if(state==State.Connected) {
