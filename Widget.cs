@@ -12,7 +12,7 @@ using System.Reflection;
 
 [assembly: AssemblyTitle("耳机电量")]
 [assembly: AssemblyDescription("蓝牙耳机与飞智手柄电量")]
-[assembly: AssemblyVersion("2.7.2.0")]
+[assembly: AssemblyVersion("2.7.2.1")]
 
 internal class Widget : Window {
     static SolidColorBrush Ink(string hex) {
@@ -44,7 +44,7 @@ internal class Widget : Window {
     readonly TextBlock padUnit=Label(15,"#FFFFFF",FontWeights.Bold);
     readonly Border padFill=new Border {CornerRadius=new CornerRadius(3),HorizontalAlignment=HorizontalAlignment.Left};
     int? firstPercent,minimumPercent;
-    bool wasDirect;
+    bool wasVendor;
     readonly Ellipse padDot=new Ellipse {Width=6,Height=6,Margin=new Thickness(0,1,6,0)};
     readonly Grid padRow=new Grid {Height=60,Width=216,Margin=new Thickness(0,16,0,0)};
     bool pollingPad;
@@ -97,37 +97,37 @@ internal class Widget : Window {
     internal void PresentPad(Gamepad.Sample sample) {
         var state=sample.Connection;
         var p=sample.Percent;
+        string band=sample.XboxLevel;
         bool online=state==Gamepad.State.Connected;
-        if(!online || wasDirect!=sample.Direct) {firstPercent=null; minimumPercent=null;}
-        wasDirect=sample.Direct;
+        if(!online || wasVendor!=sample.VendorXbox) {firstPercent=null; minimumPercent=null;}
+        wasVendor=sample.VendorXbox;
         if(p.HasValue) {
             firstPercent=firstPercent ?? p;
             minimumPercent=Math.Min(p.Value,minimumPercent ?? p.Value);
         }
-        padState.Text=sample.Charging ? "充电中" : online ? "已连接" :
+        padState.Text=online ? "已连接" :
             state==Gamepad.State.Detected ? "已识别" : state==Gamepad.State.Offline ? "未连接" :
             state==Gamepad.State.Checking ? "检测中" : "状态未知";
         string accent=!online ? (state==Gamepad.State.Detected ? "#FFD181" : "#DCE6EF") :
             p<=10 ? "#FF817D" : p<=20 ? "#FFCB70" : "#75FFD6";
         padIcon.Opacity=online ? 1.0 : .66;
         padDot.Fill=online ? Ink("#75FFD6") : Ink(accent);
-        padNumber.Text=p.HasValue ? p.Value.ToString() : "—";
-        padNumber.Foreground=Ink(p.HasValue ? "#FAFCFF" : "#E4EBF3");
+        padNumber.Text=p.HasValue ? p.Value.ToString() : (band ?? "—");
+        padNumber.Foreground=Ink(band=="空" ? "#FF817D" : band=="低" ? "#FFCB70" : "#FAFCFF");
         padUnit.Visibility=p.HasValue ? Visibility.Visible : Visibility.Collapsed;
         padFill.Background=Gradient(p<=10 ? "#FF606C" : p<=20 ? "#FF9857" : "#38CDBA",accent,0);
-        padFill.Width=p.GetValueOrDefault()*2.16;
+        padFill.Width=band==null ? p.GetValueOrDefault()*2.16 : sample.Level.Value*72;
         string info;
-        if(sample.Direct) {
-            info=sample.Charging ? "手柄正在充电，当前未上报电量档位。" :
-                 !p.HasValue ? "DInput · 等待手柄回复" :
-                 "DInput · 手柄上报 "+sample.Level+"/5 格，约 "+p+"%\n每格对应约 20% 电量";
-            if(sample.Cached)info+="\n本次未收到回复，保留上次读数。";
+        if(sample.VendorXbox) {
+            info="XInput · 飞智设备信息直读（估算值）";
         } else {
-            info=p.HasValue ? "XInput · Windows 读数，可能固定为 100%。" :
-                 online ? "Windows 未提供可用的电量读数。" :
-                 state==Gamepad.State.Detected ? "已识别 USB 设备，尚未确认手柄在线。" :
-                 "请检查手柄和接收器的连接。";
+            info=band!=null ? "XInput · 系统电量档位："+band+"（空、低、中、满）" :
+                 p.HasValue ? "XInput · Windows 电量报告" :
+                 online ? "XInput · 系统无可信读数。" :
+                 state==Gamepad.State.Detected ? "已识别 USB 设备，无法确认唯一在线手柄。" :
+                 "请检查接收器，长按 FN + X 切到白灯模式。";
         }
+        if(sample.FilterStatus!=null)info+="\n"+sample.FilterStatus;
         if(p.HasValue)info+="\n本次初始读数 "+firstPercent+"%    最低 "+minimumPercent+"%";
         padRow.ToolTip="黑武士4  ·  "+(p.HasValue ? p.Value+"%" : padState.Text)+"\n"+info+
             (online ? "\n上次读取 " : "\n上次检查 ")+sample.When.ToLocalTime().ToString("HH:mm:ss");
@@ -135,18 +135,18 @@ internal class Widget : Window {
     }
     void UpdateTitle() {
         Title=headphoneTitle+"  ·  黑武士4 "+padState.Text+
-            (padUnit.Visibility==Visibility.Visible ? " "+padNumber.Text+"%" : "");
+            (padUnit.Visibility==Visibility.Visible ? " "+padNumber.Text+"%" : padNumber.Text=="—" ? "" : " 电量"+padNumber.Text);
     }
 
-    async void RefreshPad(bool refresh=false) {
+    async void RefreshPad() {
         if(pollingPad || closing) return;
         pollingPad=true;
         try {
-            var result=await Task.Run(()=>Gamepad.Measure(refresh));
+            var result=await Task.Run(()=>Gamepad.Measure());
             if(!closing) PresentPad(result);
         } finally {pollingPad=false;}
     }
-    void RefreshAll() { RefreshPad(true); RefreshData(); }
+    void RefreshAll() { RefreshPad(); RefreshData(); }
 
     internal Widget() {
         Title="耳机电量";

@@ -26,8 +26,8 @@
 <details>
 <summary><strong>如何设置开机自启或更新版本？</strong></summary>
 
-- **开机自启**　按 <kbd>Win</kbd> + <kbd>R</kbd>，输入 `shell:startup`，回车后把 EXE 的快捷方式放进去。程序不会自行添加启动项。
-- **更新版本**　先右键退出旧版，再用新版替换原文件。保留原路径和文件名，已有的启动快捷方式就能继续使用。
+- **开机自启**　飞智直读需要管理员权限。可将程序安装到受保护的目录，并用任务计划程序配置当前用户登录时以最高权限启动。不要同时保留启动文件夹里的旧快捷方式。
+- **更新版本**　先右键退出旧版，再用新版替换原文件。登录任务指向的路径应与新版一致。
 
 </details>
 
@@ -35,15 +35,11 @@
 
 ### 飞智黑武士 4 · Vader 4 Pro
 
-> [!TIP]
-> **手柄一直显示 100%？** 用 2.4 GHz 接收器连接时，长按 <kbd>FN</kbd> + <kbd>A</kbd> 切到蓝灯模式，即可直接读取手柄上报的电量档位。小组件会自动识别新模式。
+本版只检测 **XInput 白灯模式**。连接 2.4 GHz 接收器，长按 <kbd>FN</kbd> + <kbd>X</kbd> 切到白灯。小组件不会主动切换模式或修改手柄设置。
 
-| 指示灯 | 切换方式 | 电量从哪里来 |
-| :--- | :--- | :--- |
-| 🔵 **DInput** | <kbd>FN</kbd> + <kbd>A</kbd> | 通过 HID 读取 0 到 5 格电量。每格约 20%，充电时显示「充电中」。 |
-| ⚪ **XInput** | <kbd>FN</kbd> + <kbd>X</kbd> | 读取 Windows 电量报告。接收器可能一直返回 100%，无法据此判断是否充满。 |
+优先通过[飞智 Xbox 过滤驱动](tools/README.md)读取设备信息，无需安装飞智空间站。机型 91 上报 4 格时显示约 80%。若驱动提示接收器尚未连接，请重新插入接收器。
 
-预览图里的 **80%** 表示手柄上报了 **4 格**。如果游戏只识别 Xbox 手柄，可以长按 <kbd>FN</kbd> + <kbd>X</kbd> 切回白灯。小组件不会主动切换模式或修改手柄设置。
+直读不可用时，先检查 Windows 电量报告（0–99%），再尝试 XInput 的空、低、中、满四档。接收器可能固定返回 100%，单独这个值不能证明已经充满。无可信读数时显示「—」。
 
 ### 蓝牙耳机 · 已在 vivo TWS 4 上测试
 
@@ -56,9 +52,9 @@
 <details>
 <summary><strong>电量多久刷新一次？会保留哪些数据？</strong></summary>
 
-小组件可见时，每 15 秒检查耳机电量，每 5 秒检查手柄连接，正常情况下约每 15 秒查询一次手柄 HID 电量。实际变化频率取决于设备和驱动。窗口中心和四角附近都被挡住时暂停读取，重新露出时恢复。
+小组件可见时，每 15 秒检查耳机电量，每 5 秒检查手柄连接并在已连接时查询白灯电量。实际变化频率取决于设备和驱动。窗口中心和四角附近都被挡住时暂停读取，重新露出时恢复。
 
-DInput 短时无响应时，悬停提示会标明正在沿用上次读数。超过 60 秒仍无新数据就清除旧读数。手柄的初始和最低电量仅保存在内存中，断开或退出后重置。
+手柄的初始和最低电量仅保存在内存中，断开或退出后重置。
 
 设备查询与显示都在本机完成，不记录手柄按键。
 
@@ -83,7 +79,8 @@ DInput 短时无响应时，悬停提示会标明正在沿用上次读数。超�
 | [Widget.cs](Widget.cs) | 窗口布局、定时刷新和右键菜单 |
 | [DesktopMode.cs](DesktopMode.cs) | 桌面层级、遮挡检测和菜单收起逻辑 |
 | [AudioDevices.cs](AudioDevices.cs) | 蓝牙耳机识别和电量属性读取 |
-| [Gamepad.cs](Gamepad.cs) · [VaderHid.cs](VaderHid.cs) | 手柄识别、Windows 电量报告和 HID 查询 |
+| [VaderXbox.cs](VaderXbox.cs) | 白灯模式设备信息查询、回复校验与电量解析 |
+| [Gamepad.cs](Gamepad.cs) | 白灯手柄识别、Windows 电量报告和 XInput 档位 |
 | [EarbudArt.cs](EarbudArt.cs) · [VaderArt.cs](VaderArt.cs) | 通过 WPF 绘制设备图标与悬停插图 |
 
 手柄通信参考 [Wireless-Device-Battery-Monitor-CN 的 Vader 4 协议说明](https://github.com/fuyue521/Wireless-Device-Battery-Monitor-CN/blob/main/docs/flydigi_vader4.md)。图标外观参考 [vivo TWS 4](https://shop.vivo.com.cn/product/10009469) 和 [黑武士 4 Pro 黑旗联名款](https://furper.com/products/flydigi-vader-4-pro-wireless-gaming-controller)。
