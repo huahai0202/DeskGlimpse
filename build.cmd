@@ -10,7 +10,7 @@ set "refs=%refs% /r:"%WINDIR%\System32\WinMetadata\Windows.Gaming.winmd" /r:"%WI
 set "sources=Widget.cs Dashboard.cs Panel.cs DeviceRow.cs SmoothText.cs DesktopMode.cs"
 set "sources=%sources% Preferences.cs Settings.cs SettingsTheme.cs Wallpaper.cs"
 set "sources=%sources% Place.cs OpenMeteo.cs XuanchengWeather.cs RainNotice.cs DayArt.cs"
-set "sources=%sources% AudioDevices.cs EarbudArt.cs Gamepad.cs VaderXbox.cs VaderArt.cs"
+set "sources=%sources% AudioDevices.cs EarbudArt.cs Gamepad.cs VaderXbox.cs VaderHid.cs VaderArt.cs"
 
 if /i "%~1"=="test" goto test
 "%compiler%" /nologo /codepage:65001 /target:winexe /optimize+ /out:HeadsetMeter.exe %refs% %sources%

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -275,7 +275,20 @@ class FeatureTests {
             w.PresentPad(Gamepad.Sample.FromXbox(100,1,3));
             Check(padState.Text=="已连接","Ignore placeholder 100%");
             w.PresentPad(wired);
-            Check(padState.Text=="充电中"&&bolt.Visibility==Visibility.Visible,"Charging resumes below full");
+            w.PresentPad(Gamepad.Sample.FromHid(91, 4));
+            Check(padState.Text=="已连接" && bolt.Visibility==Visibility.Collapsed &&
+                padValue.Text=="100","Calibrated blue full reading clears white mode charging");
+            w.PresentPad(new Gamepad.Sample(Gamepad.State.Connected, Gamepad.BarPercent(91, 4))
+                { VendorXbox=true, ExternalPower=true });
+            Check(padState.Text=="已充满" && bolt.Visibility==Visibility.Collapsed &&
+                padValue.Text=="100","Calibrated wired full stops the charging pulse");
+            w.PresentPad(Gamepad.Sample.FromHid(91, null));
+            Check(padState.Text=="已识别" && padValue.Text=="—","No stale HID level");
+            w.PresentPad(Gamepad.Sample.FromHid(91, 6));
+            Check(padState.Text=="充电中" && padValue.Text=="—","Charging code has no percentage");
+            w.PresentPad(wired);
+            Check(padState.Text=="充电中"&&bolt.Visibility==Visibility.Visible && padValue.Text=="80",
+                "White mode restores percentage and charging");
             if(SystemParameters.ClientAreaAnimation)Check(bolt.HasAnimatedProperties,"Pulse restarts");
             var before=iconImage.Source;
             dummy.Charging=true;dummy.Battery=40;

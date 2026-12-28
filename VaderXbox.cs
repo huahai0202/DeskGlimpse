@@ -31,7 +31,7 @@ internal static class VaderXbox {
             // F4ACC: index 25 changed 1 -> 0 -> 1 on unplug/replug at four bars.
             // This indicates a cable, not a measurement of charging current.
             externalPower=message[p+25]==1;
-            return raw*20;
+            return Gamepad.BarPercent(model, raw);
         }
         // Reject missing values rather than treating them as empty/full.
         if(raw<98 || raw>114)return null;

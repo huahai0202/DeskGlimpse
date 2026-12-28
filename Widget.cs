@@ -11,7 +11,7 @@ using System.Globalization;
 
 [assembly: AssemblyTitle("耳机电量")]
 [assembly: AssemblyDescription("时间、天气、蓝牙耳机与飞智手柄电量")]
-[assembly: AssemblyVersion("3.2.7.0")]
+[assembly: AssemblyVersion("3.3.1.0")]
 
 internal partial class Widget : Window {
     static SolidColorBrush Ink(string hex) {

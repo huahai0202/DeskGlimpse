@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Runtime.InteropServices;
 
@@ -23,6 +23,13 @@ internal static class Gamepad {
         return busName.IndexOf("Flydigi",StringComparison.OrdinalIgnoreCase)>=0 &&
                busName.Replace(" ","").IndexOf("VADER4",StringComparison.OrdinalIgnoreCase)>=0;
     }
+    // The F4ACC returned 4 with its full-charge LED lit in both modes.
+    // Interpolate lower steps as estimates. Other models keep their original scale.
+    internal static int BarPercent(int model, int level) {
+        int full = model == 91 ? 4 : 5;
+        return Math.Min(level, full) * 100 / full;
+    }
+
     internal enum PowerState { Normal, Charging, Full }
 
     internal sealed class Sample {
@@ -47,6 +54,13 @@ internal static class Gamepad {
             get { return !Level.HasValue ? null :
                 Levels[Level.Value]; }
         }
+        internal static Sample FromHid(int model, int? level) {
+            // A visible USB receiver alone does not establish a live connection.
+            if (!level.HasValue || level < 0 || level > 6) return new Sample(State.Detected);
+            if (level == 6) return new Sample(State.Connected) { Charging = true };
+            return new Sample(State.Connected, BarPercent(model, level.Value));
+        }
+
         internal static Sample FromXbox(int? percent,byte type,byte level) {
             // Only ALKALINE and NIMH have meaningful XInput levels.
             // Reject the common 1000/1000 receiver placeholder even when wired.
@@ -86,8 +100,27 @@ internal static class Gamepad {
     }
 
     internal static Sample Measure() {
+        return MeasureDevices(AudioDevices.PresentIds("USB"), AudioDevices.BusName,
+                              VaderHid.TryRead, MeasureXbox);
+    }
+
+    // Re-evaluate the physical USB nodes on every poll. Never reuse a previous
+    // mode's reading while Windows replaces one set of interfaces with another.
+    internal static Sample MeasureDevices(string[] ids, Func<string,string> busName,
+                                          Func<Sample> readHid, Func<Sample> readXbox) {
+        var hid = ids.Where(id => id.StartsWith(@"USB\VID_04B4&PID_2412\", StringComparison.OrdinalIgnoreCase)).ToArray();
+        var xbox = ids.Where(id => id.StartsWith(@"USB\VID_045E&PID_028E\", StringComparison.OrdinalIgnoreCase)).ToArray();
+        bool blue = hid.Any(id => IsVader(busName(id)));
+        bool white = xbox.Any(id => IsVader(busName(id)));
+        if (!blue && !white) return new Sample(State.Offline);
+        if (blue && white) return new Sample(State.Detected);
+        if (blue) return (hid.Length == 1 ? readHid() : null) ?? new Sample(State.Detected);
+        return xbox.Length == 1 ? readXbox() : new Sample(State.Detected);
+    }
+
+    static Sample MeasureXbox() {
         uint slot;
-        var state=Read(out slot);
+        var state = ReadXboxSlot(out slot);
         if(state==State.Connected) {
             string reason;
             bool externalPower;
@@ -108,27 +141,19 @@ internal static class Gamepad {
         return new Sample(state);
     }
 
-    static State Read(out uint slot) {
-        slot=4;
+    static State ReadXboxSlot(out uint slot) {
+        slot = 4;
         try {
-            // 045E:028E is shared with many controllers. Require the physical
-            // Flydigi USB node too, so an Xbox emulation device alone cannot match.
-            var found=AudioDevices.PresentIds("USB")
-                .Where(id=>id.StartsWith(@"USB\VID_045E&PID_028E\"))
-                .ToArray();
-            if(!found.Any(id=>IsVader(AudioDevices.BusName(id)))) return State.Offline;
-            if(found.Length!=1)return State.Detected;
-            try {
-                for(uint index=0;index<4;index++){
-                    Caps c;
-                    if(XInputGetCapabilitiesEx(1,index,0,out c)==0 && c.vendor==0x045e && c.product==0x028e) {
-                        if(slot!=4)return State.Detected;
-                        slot=index;
-                    }
+            for (uint index = 0; index < 4; index++) {
+                Caps c;
+                if (XInputGetCapabilitiesEx(1, index, 0, out c) == 0 &&
+                    c.vendor == 0x045e && c.product == 0x028e) {
+                    if (slot != 4) return State.Detected;
+                    slot = index;
                 }
-                if(slot!=4)return State.Connected;
-            } catch(EntryPointNotFoundException) {} catch(DllNotFoundException) {}
-            return State.Detected;
-        } catch(Exception) { return State.Unknown; }
+            }
+            if (slot != 4) return State.Connected;
+        } catch (EntryPointNotFoundException) {} catch (DllNotFoundException) {}
+        return State.Detected;
     }
 }
