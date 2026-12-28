@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  Windows 11 x64 &nbsp; · &nbsp; 单文件运行 &nbsp; · &nbsp; 无需联网 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/HeadsetMeter/releases">版本记录</a>
+  Windows 11 x64 &nbsp; · &nbsp; 单文件运行 &nbsp; · &nbsp; 仅天气需要联网 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/HeadsetMeter/releases">版本记录</a>
 </p>
 
 ## 开始使用
@@ -18,7 +18,6 @@
 
 | 想做什么 | 操作 |
 | :--- | :--- |
-| 查看电量来源和检查时间 | 将鼠标停在设备图标上，还能看到放大插图 |
 | 立即刷新 | 双击文字、图标或电量条 |
 | 关闭小组件 | 右键点击小组件，选择 **退出** |
 | 收起右键菜单 | 移开鼠标、点击菜单外、切换窗口或按 <kbd>Esc</kbd> |
@@ -33,11 +32,17 @@
 
 ## 设备与读数
 
+### 时间与宣州天气
+
+左上角显示电脑本地时间（24 小时制）、日期和星期。左下角显示安徽省宣城市宣州区的气温和天气图标。天气来自 [Open-Meteo](https://open-meteo.com/)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)），摄氏温度按整数显示，天气代码转换为中文和图标。
+
+小组件可见时约每 15 分钟更新一次天气。仅请求宣州城区的固定坐标，无需系统定位权限。启动时先显示上次成功读取且未满 45 分钟的天气。只在当前用户的 `HKCU\Software\HeadsetMeter\XuanzhouWeather` 缓存一条响应。请求失败后，分别等待 3 秒、10 秒、30 秒、1 分钟，随后每 2 分钟重试。没有有效读数时显示「—°C」和获取或重试状态。时间、耳机和手柄电量可离线使用。
+
 ### 飞智黑武士 4 · Vader 4 Pro
 
 本版只检测 **XInput 白灯模式**。连接 2.4 GHz 接收器，长按 <kbd>FN</kbd> + <kbd>X</kbd> 切到白灯。小组件不会主动切换模式或修改手柄设置。
 
-优先通过[飞智 Xbox 过滤驱动](tools/README.md)读取设备信息，无需安装飞智空间站。机型 91 上报 4 格时显示约 80%。若驱动提示接收器尚未连接，请重新插入接收器。
+优先通过[飞智 Xbox 过滤驱动](tools/README.md)读取设备信息，无需安装飞智空间站。机型 91 上报 4 格时显示约 80%。若启动驱动后仍未显示电量，请重新插入接收器。
 
 直读不可用时，先检查 Windows 电量报告（0–99%），再尝试 XInput 的空、低、中、满四档。接收器可能固定返回 100%，单独这个值不能证明已经充满。无可信读数时显示「—」。
 
@@ -53,8 +58,6 @@
 <summary><strong>电量多久刷新一次？会保留哪些数据？</strong></summary>
 
 小组件可见时，每 15 秒检查耳机电量，每 5 秒检查手柄连接并在已连接时查询白灯电量。实际变化频率取决于设备和驱动。窗口中心和四角附近都被挡住时暂停读取，重新露出时恢复。
-
-手柄的初始和最低电量仅保存在内存中，断开或退出后重置。
 
 设备查询与显示都在本机完成，不记录手柄按键。
 
@@ -76,12 +79,13 @@
 
 | 文件 | 职责 |
 | :--- | :--- |
-| [Widget.cs](Widget.cs) | 窗口布局、定时刷新和右键菜单 |
+| [Widget.cs](Widget.cs) · [SmoothText.cs](SmoothText.cs) | 窗口布局、文字超采样、定时刷新和右键菜单 |
+| [XuanchengWeather.cs](XuanchengWeather.cs) · [DayArt.cs](DayArt.cs) | 宣州天气查询、时钟和天气图标 |
 | [DesktopMode.cs](DesktopMode.cs) | 桌面层级、遮挡检测和菜单收起逻辑 |
 | [AudioDevices.cs](AudioDevices.cs) | 蓝牙耳机识别和电量属性读取 |
 | [VaderXbox.cs](VaderXbox.cs) | 白灯模式设备信息查询、回复校验与电量解析 |
 | [Gamepad.cs](Gamepad.cs) | 白灯手柄识别、Windows 电量报告和 XInput 档位 |
-| [EarbudArt.cs](EarbudArt.cs) · [VaderArt.cs](VaderArt.cs) | 通过 WPF 绘制设备图标与悬停插图 |
+| [EarbudArt.cs](EarbudArt.cs) · [VaderArt.cs](VaderArt.cs) | 通过 WPF 绘制设备图标 |
 
 手柄通信参考 [Wireless-Device-Battery-Monitor-CN 的 Vader 4 协议说明](https://github.com/fuyue521/Wireless-Device-Battery-Monitor-CN/blob/main/docs/flydigi_vader4.md)。图标外观参考 [vivo TWS 4](https://shop.vivo.com.cn/product/10009469) 和 [黑武士 4 Pro 黑旗联名款](https://furper.com/products/flydigi-vader-4-pro-wireless-gaming-controller)。
 

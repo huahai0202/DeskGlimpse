@@ -27,7 +27,6 @@ internal static class Gamepad {
         internal readonly State Connection;
         internal readonly int? Percent;
         internal readonly int? Level;
-        internal readonly DateTime When=DateTime.UtcNow;
         internal bool VendorXbox;
         internal string FilterStatus;
         internal string XboxLevel {
