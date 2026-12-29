@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
@@ -24,8 +24,8 @@ class RefreshTests {
         return new Gamepad.Sample(Gamepad.State.Connected,percent) { VendorXbox=true };
     }
     static byte[] WeatherBytes(string value,int code) {
-        string json="{\"current\":{\"time\":\"2026-12-28T12:15\",\"temperature_2m\":"+value+
-            ",\"weather_code\":"+code+",\"is_day\":1}}";
+        string json="{\"validTime\":\"2026-12-28T04:15Z\",\"temperature\":{\"value\":"+value+
+            "},\"condition\":{\"code\":\""+code+"\",\"text\":\"小雪\"}}";
         return System.Text.Encoding.UTF8.GetBytes(json);
     }
     static XuanchengWeather ParseWeather(string value,int code) {
@@ -64,7 +64,7 @@ class RefreshTests {
         w.UpdateClock(now.AddSeconds(13));
         Check(Field<SmoothText>(w,"clockText").Text=="00:00" &&
               Field<SmoothText>(w,"dateText").Text=="1月1日   星期五","Date rollover");
-        var sample=ParseWeather("-3.5",71);
+        var sample=ParseWeather("-3.5",400);
         w.PresentWeather(sample);
         Check(Field<SmoothText>(w,"degrees").Text=="-4°C" && Field<SmoothText>(w,"city").Text=="宣州  ·  小雪","Winter reading");
         var utc=new DateTimeOffset(2026,12,28,4,15,0,TimeSpan.Zero);
@@ -79,7 +79,7 @@ class RefreshTests {
               Widget.RetryDelay(12).TotalSeconds==120,"Weather retry schedule");
         Check(ParseWeather("null",0)==null && ParseWeather("900",0)==null,"Bad temperature");
         w.PresentWeather(null);
-        Check(Field<SmoothText>(w,"degrees").Text=="—°C" && Field<SmoothText>(w,"city").Text=="宣州","Offline state");
+        Check(Field<SmoothText>(w,"degrees").Text=="—°C" && Field<SmoothText>(w,"city").Text=="宣州 · 待设置","Offline state");
         foreach(XuanchengWeather.Sky sky in Enum.GetValues(typeof(XuanchengWeather.Sky)))
             Check(DayArt.Weather(sky).IsFrozen,"Weather icon");
     }

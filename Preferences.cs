@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Globalization;
 using System.IO;
 using System.Runtime.Serialization.Json;
@@ -12,7 +12,21 @@ public sealed class Preferences {
         Daily=true,Reverse=false,SwapDevices=false;
     public int Scale=100,Gap=36,RowGap=16,HeadSeconds=15,PadSeconds=5,WeatherMinutes=15,
         Threshold=60;
+    public bool Warnings=true, PriorityPulse=true, Cooling=true, RainChart=true;
+    public int CoolingDegrees=5;
+    internal bool BackgroundWeather {get {return Alerts || Cooling || Warnings;}}
+    internal bool MinuteForecast {get {return Alerts || RainChart;}}
+    internal bool SameForecast(Preferences other) {
+        return SameSource(other) && Daily==other.Daily && Alerts==other.Alerts &&
+            Cooling==other.Cooling && RainChart==other.RainChart;
+    }
     public string Coordinates {get{return Lat.ToString("F5",CultureInfo.InvariantCulture)+","+Lon.ToString("F5",CultureInfo.InvariantCulture);}}
+    // Store only a per-user DPAPI payload. No unprotected credential is serialized.
+    public string ApiHost, ProtectedKey;
+    internal bool Configured { get { return QWeather.ValidHost(ApiHost) && !String.IsNullOrEmpty(ProtectedKey); } }
+    internal bool SameSource(Preferences other) {
+        return Coordinates == other.Coordinates && ApiHost == other.ApiHost && ProtectedKey == other.ProtectedKey;
+    }
     public Preferences Copy(){return (Preferences)MemberwiseClone();}
     internal const string RegistrySubKey = @"Software\HeadsetMeter";
     internal const string RegistryPath = @"HKEY_CURRENT_USER\" + RegistrySubKey;
@@ -38,6 +52,7 @@ public sealed class Preferences {
     internal static readonly Limits WeatherMinutesRange = new Limits(5, 30);
     internal static readonly Limits ThresholdRange = new Limits(10, 100);
 
+    internal static readonly Limits DropRange = new Limits(1,20);
     static readonly char[] InvalidFontCharacters = { '/', '\\', ':', '#' };
 
     internal static bool ValidFont(string font) {
@@ -52,7 +67,7 @@ public sealed class Preferences {
             !(Lat >= -90 && Lat <= 90 && Lon >= -180 && Lon <= 180))
             throw new ArgumentException("请选择有效的城市。");
         if (!ValidFont(Font)) throw new ArgumentException("请使用本机字体。");
-        if (!ScaleRange.Contains(Scale) || !GapRange.Contains(Gap) || !RowGapRange.Contains(RowGap) ||
+        if (!DropRange.Contains(CoolingDegrees) || !ScaleRange.Contains(Scale) || !GapRange.Contains(Gap) || !RowGapRange.Contains(RowGap) ||
             !HeadSecondsRange.Contains(HeadSeconds) || !PadSecondsRange.Contains(PadSeconds) ||
             !WeatherMinutesRange.Contains(WeatherMinutes) || !ThresholdRange.Contains(Threshold))
             throw new ArgumentException("设置超出范围，请检查数值。");
@@ -61,7 +76,9 @@ public sealed class Preferences {
     public void Save(){
         Validate();
         using(var m=new MemoryStream()){
-            new DataContractJsonSerializer(typeof(Preferences)).WriteObject(m,this);
+            var stored=Copy();
+            stored.ApiHost=QWeather.EncodeHost(ApiHost);
+            new DataContractJsonSerializer(typeof(Preferences)).WriteObject(m,stored);
             Registry.SetValue(RegistryPath,"OptionsV4",m.ToArray(),RegistryValueKind.Binary);
         }
     }
@@ -72,6 +89,12 @@ public sealed class Preferences {
                 ?? Registry.GetValue(RegistryPath,"OptionsV3",null) as byte[];
             if(bytes!=null && bytes.Length<=65536)using(var m=new MemoryStream(bytes)){
                 var opt=(Preferences)new DataContractJsonSerializer(typeof(Preferences)).ReadObject(m);
+                opt.ApiHost=QWeather.DecodeHost(opt.ApiHost);
+                // A zero threshold identifies preferences saved before v3.5.
+                if(opt.CoolingDegrees==0) {
+                    opt.CoolingDegrees=5;
+                    opt.Warnings=opt.PriorityPulse=opt.Cooling=opt.RainChart=true;
+                }
                 opt.Validate();return opt;
             }
         }catch(Exception){}

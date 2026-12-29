@@ -89,7 +89,7 @@ class FeatureTests {
         boxes[2].IsChecked=false;Check(!refresh.IsEnabled,"Disable hidden device refresh");
         boxes[2].IsChecked=true;
         page(2);
-        var query=Find<TextBox>(tabs).First();
+        var query=Find<TextBox>(tabs).First(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="城市名或坐标");
         query.Text="广州,23.1,113.2";
         window.Dispatcher.BeginInvoke(new Action(delegate{Find<Button>(tabs).First(b=>Object.Equals(b.Content,"搜索")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}));
         for(int i=0;i<30&&!Find<ComboBox>(tabs).Any(b=>b.IsVisible);i++)Pump(25);
@@ -117,9 +117,11 @@ class FeatureTests {
         timer.Tick+=delegate{timer.Stop();frame.Continue=false;};timer.Start();Dispatcher.PushFrame(frame);
     }
     static XuanchengWeather Forecast(int code){
-        string data=@"{""current"":{""time"":""2026-12-28T23:30"",""temperature_2m"":-1.5,""weather_code"":#,""is_day"":0},
-""daily"":{""time"":[""2026-12-28"",""2026-12-29""],""temperature_2m_min"":[-3.5,-7],""temperature_2m_max"":[12.5,13]},
-""hourly"":{""time"":[""2026-12-29T00:00"",""2026-12-29T01:00"",""2026-12-29T02:00""],""weather_code"":[71,61,3],""precipitation_probability"":[90,65,15]}}";
+        string data=@"{""validTime"":""2026-12-28T23:30+08:00"",""temperature"":{""value"":-1.5},""condition"":{""code"":""#"",""text"":""强阵雨""},
+""days"":[{""forecastStartTime"":""2026-12-27T16:00Z"",""temperatureMin"":{""value"":-3.5},""temperatureMax"":{""value"":12.5}},
+{""forecastStartTime"":""2026-12-28T16:00Z"",""temperatureMin"":{""value"":-7},""temperatureMax"":{""value"":13}}],
+""hours"":[{""forecastTime"":""2026-12-28T15:00Z"",""precipitation"":{""type"":""snow"",""probability"":0.9}},
+{""forecastTime"":""2026-12-28T16:00Z"",""precipitation"":{""type"":""rain"",""probability"":0.65}}]}";
         using(var m=new MemoryStream(Encoding.UTF8.GetBytes(data.Replace("#",code.ToString()))))return XuanchengWeather.Parse(m);
     }
     static void CheckRainNotice(Widget w,Preferences p){
@@ -128,9 +130,9 @@ class FeatureTests {
         var line=Field<Grid>(w,"rainLine");
         var now=DateTime.UtcNow.AddHours(8);
         var end=now.Date.AddHours(now.Hour+2);
-        string json="{\"current\":{\"time\":\""+now.ToString("yyyy-MM-ddTHH:mm")+
-            "\",\"temperature_2m\":9,\"weather_code\":2},\"hourly\":{\"time\":[\""+
-            end.ToString("yyyy-MM-ddTHH:mm")+"\"],\"weather_code\":[63],\"precipitation_probability\":[80]}}";
+        string json="{\"validTime\":\""+now.ToString("yyyy-MM-ddTHH:mm")+"+08:00\","+
+            "\"temperature\":{\"value\":9},\"condition\":{\"code\":\"101\",\"text\":\"多云\"},\"hours\":[{\"forecastTime\":\""+
+            end.AddHours(-1).ToString("yyyy-MM-ddTHH:mm")+"+08:00\",\"precipitation\":{\"type\":\"rain\",\"probability\":0.8}}]}";
         var weather=typeof(Widget).GetField("weather",BindingFlags.Instance|BindingFlags.NonPublic);
         var original=weather.GetValue(w);
         XuanchengWeather rain;
@@ -167,18 +169,46 @@ class FeatureTests {
         weather.SetValue(w,original);
         Console.WriteLine("Inline rain, narrow layout, preview, click and deduplication passed");
     }
+    static void CheckWeatherWidth(Widget w,Preferences original){
+        var day=Field<Grid>(w,"dayPanel");
+        var icon=Field<Image>(w,"weatherIcon");
+        var city=Field<SmoothText>(w,"city");
+        var format=typeof(SmoothText).GetMethod("Format",BindingFlags.Instance|BindingFlags.NonPublic);
+        foreach(string font in new[]{"Maple Mono NF CN","Segoe UI","Microsoft YaHei UI"}){
+            foreach(int scale in new[]{70,100,125,160}){
+                var p=original.Copy();
+                p.Font=font;p.Scale=scale;p.Reverse=scale==125;
+                Invoke(w,"RenderPreferences",p);
+                string data=@"{""validTime"":""2026-12-29T11:00+08:00"",""temperature"":{""value"":6},""condition"":{""code"":""101"",""text"":""晴间多云""}}";
+                using(var stream=new MemoryStream(Encoding.UTF8.GetBytes(data)))
+                    w.PresentWeather(XuanchengWeather.Parse(stream));
+                w.UpdateLayout();
+                var run=(FormattedText)format.Invoke(city,new object[]{city.ActualWidth});
+                Check(city.Text.Contains("晴间多云")&&run.MaxTextWidth==0,"Untrimmed weather at "+scale+" "+font);
+                foreach(string label in new[]{city.Text,"呼和浩特市 · 雷阵雨伴有冰雹"}){
+                    city.Text=label;w.UpdateLayout();
+                    var bounds=icon.TransformToAncestor(day).TransformBounds(new Rect(icon.RenderSize));
+                    var words=city.TransformToAncestor(day).TransformBounds(new Rect(city.RenderSize));
+                    Check(bounds.Left>=-.1&&bounds.Width>=45&&words.Right<=day.ActualWidth+.1&&bounds.Right<words.Left,
+                        "Weather row within panel at "+scale+" "+font);
+                }
+            }
+        }
+        Invoke(w,"RenderPreferences",original);
+        w.UpdateLayout();
+    }
     [STAThread] static int Main(){
         try{
             var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
             DateTime now=new DateTime(2026,12,28,23,30,0);
-            var f=Forecast(82);
+            var f=Forecast(301);
             string key;
             int low,high;
             Check(f.TryRange(now,out low,out high)&&low==-4&&high==13,"High/low date");
             Check(f.TryRange(now.AddHours(1),out low,out high)&&low==-7&&high==13,"Next day range");
             Check(!f.TryRange(now.AddDays(2),out low,out high),"Missing date");
             Check(f.Rain(now,60,out key)=="12月29日 00时降雨概率 65%"&&f.Rain(now,70,out key)=="","Hourly threshold / snow filter");
-            Check(f.Icon==XuanchengWeather.Sky.Downpour&&Forecast(96).Icon==XuanchengWeather.Sky.Hail,"WMO");
+            Check(f.Icon==XuanchengWeather.Sky.Downpour&&Forecast(304).Icon==XuanchengWeather.Sky.Hail,"QWeather icons");
             foreach(XuanchengWeather.Sky icon in Enum.GetValues(typeof(XuanchengWeather.Sky)))
                 for(int i=0;i<60;i+=5)Check(DayArt.Weather(icon,i/60.0).IsFrozen,"Frames");
             var o=new Preferences();
@@ -189,6 +219,10 @@ class FeatureTests {
             }
             Check(Place.Search("宣州,30.94,118.74")[0].Lat==30.94,"Manual coordinates");
             Console.WriteLine("Weather and preferences passed");
+            var layout=new Widget(o.Copy()){Opacity=0};
+            layout.Show();
+            CheckWeatherWidth(layout,o);
+            layout.Close();
             var w=new Widget(o){Opacity=0};
             o.Alerts=false;
             Check(w.Width==414&&w.Height==154,"Classic dimensions");

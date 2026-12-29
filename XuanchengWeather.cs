@@ -1,163 +1,302 @@
-﻿using System;
-using System.Globalization;
-using Microsoft.Win32;
+using System;
 using System.IO;
-using System.Net;
+using System.Globalization;
+using System.Linq;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
+using Microsoft.Win32;
 
-// Weather is requested for the configured city, in China Standard Time.
-internal sealed class XuanchengWeather {
-    internal static string Url(Preferences p) {
-        return "https://api.open-meteo.com/v1/forecast?latitude="+p.Lat.ToString("F5",CultureInfo.InvariantCulture)
-             +"&longitude="+p.Lon.ToString("F5",CultureInfo.InvariantCulture)
-             +"&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min"
-             +"&hourly=precipitation_probability,weather_code&timezone=Asia%2FShanghai&forecast_days=2";
-    }
-    [DataContract]
-    sealed class Forecast {
-        [DataMember(Name="time")] public string[] Times { get; set; }
-        [DataMember(Name="temperature_2m_max")] public double?[] High { get; set; }
-        [DataMember(Name="temperature_2m_min")] public double?[] Low { get; set; }
-        [DataMember(Name="precipitation_probability")] public int?[] Probability { get; set; }
-        [DataMember(Name="weather_code")] public int?[] Codes { get; set; }
-    }
-    Forecast daily,hourly;
-    static T? At<T>(T?[] a,int i) where T:struct {
-        return a!=null&&i>=0&&i<a.Length?a[i]:null;
-    }
-    internal bool TryRange(DateTime local,out int low,out int high){
-        low=high=0;
-        if(daily==null||daily.Times==null)return false;
-        int i=Array.IndexOf(daily.Times,local.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture));
-        double? lo=At(daily.Low,i),hi=At(daily.High,i);
-        if(!(lo>=-90&&hi<=65&&hi>=lo))return false;
-        low=(int)Math.Round(lo.Value,MidpointRounding.AwayFromZero);
-        high=(int)Math.Round(hi.Value,MidpointRounding.AwayFromZero);
-        return true;
-    }
-    internal string Rain(DateTime local,int threshold,out string key){
-        key="";
-        if(hourly==null||hourly.Times==null)return "";
-        var hour=local.Date.AddHours(local.Hour);
-        for(int i=0;i<hourly.Times.Length;i++){
-            DateTime end;
-            if(!DateTime.TryParseExact(hourly.Times[i],"yyyy-MM-dd'T'HH:mm",CultureInfo.InvariantCulture,DateTimeStyles.None,out end)
-               ||end<=local||end>hour.AddHours(3))continue;
-            int? chance=At(hourly.Probability,i),code=At(hourly.Codes,i);
-            if(!(chance>=threshold&&chance<=100)||code>=71&&code<=77||code==85||code==86)continue;
-            key=end.ToString("yyyyMMddHH");
-            string what=(code>=51&&code<=67||code>=80&&code<=82||code>=95)?"降雨":"降水";
-            return end.AddHours(-1).ToString("M月d日 HH时",CultureInfo.InvariantCulture)+what+"概率 "+chance+"%";
-        }
-        return "";
-    }
-    [DataContract]
-    sealed class Response {
-        [DataMember(Name="current",IsRequired=true)] public Conditions Current { get; set; }
-        [DataMember(Name="hourly")] public Forecast Hourly { get; set; }
-        [DataMember(Name="daily")] public Forecast Daily { get; set; }
-    }
-    [DataContract]
-    sealed class Conditions {
-        [DataMember(Name="temperature_2m",IsRequired=true)] public double? Temperature { get; set; }
-        [DataMember(Name="weather_code")] public int? Code { get; set; }
-        [DataMember(Name="is_day")] public int? Day { get; set; }
-        [DataMember(Name="time",IsRequired=true)] public string Time { get; set; }
-    }
-    internal enum Sky { Unknown, Sun, Moon, PartlySunny, PartlyCloudy, Cloud, Fog, Rain, Snow, Storm, Drizzle, LightRain, HeavyRain, Shower, Downpour, Freezing, LightSnow, HeavySnow, SnowShower, Hail }
+internal sealed partial class XuanchengWeather {
+    internal enum Sky { Unknown, Sun, Moon, PartlySunny, PartlyCloudy, Cloud, Fog, Rain, Snow, Storm, Drizzle, LightRain, HeavyRain, Shower, Downpour, Freezing, Hail, LightSnow, HeavySnow, SnowShower }
     internal readonly int Degrees;
     internal readonly DateTimeOffset Observed;
     internal readonly Sky Icon;
     internal readonly string Description;
+    internal string Attribution {get; private set;}
+    internal string Warning {get; private set;}
+    internal DateTimeOffset Updated {get; private set;}
+
+    // QWeather v1 returns UTC unless localTime is requested. Keep the existing
+    // China time convention for the temperature range and persistent reminders.
+    static readonly TimeSpan China = TimeSpan.FromHours(8);
+    static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
+    static bool Time(string text, out DateTime local) {
+        DateTimeOffset stamp;
+        local = DateTime.MinValue;
+        if (!DateTimeOffset.TryParse(text, Invariant, DateTimeStyles.AssumeUniversal, out stamp)) return false;
+        local = stamp.ToOffset(China).DateTime;
+        return true;
+    }
+    static int Round(double n) { return (int)Math.Round(n, MidpointRounding.AwayFromZero); }
+
+    [DataContract] sealed class Measure {
+        [DataMember] public double? value { get; set; }
+        [DataMember] public string unit { get; set; }
+        internal static bool Valid(Measure m) {
+            return m != null && m.value >= -90 && m.value <= 65 &&
+                (String.IsNullOrEmpty(m.unit) || m.unit=="°C" || m.unit=="C");
+        }
+    }
+    [DataContract] sealed class Condition {
+        [DataMember] public string text { get; set; }
+        [DataMember] public string code { get; set; }
+    }
+    [DataContract] sealed class Day {
+        [DataMember] public string forecastStartTime { get; set; }
+        [DataMember] public Measure temperatureMin { get; set; }
+        [DataMember] public Measure temperatureMax { get; set; }
+    }
+    [DataContract] sealed class Hour {
+        [DataMember] public string forecastTime { get; set; }
+        [DataMember] public Precipitation precipitation { get; set; }
+        [DataMember] public Condition condition { get; set; }
+    }
+    [DataContract] sealed class Precipitation {
+        [DataMember] public double? probability { get; set; }
+        [DataMember] public string type { get; set; }
+    }
+    [DataContract] sealed class Interval {
+        [DataMember] public string fxTime { get; set; }
+        [DataMember] public string precip { get; set; }
+        [DataMember] public string type { get; set; }
+    }
+    [DataContract] sealed class Metadata {
+        [DataMember] public string[] attributions { get; set; }
+        [DataMember] public string[] sources { get; set; }
+    }
+    [DataContract] sealed class Report {
+        [DataMember] public Metadata metadata { get; set; }
+        [DataMember] public string validTime { get; set; }
+        [DataMember] public Measure temperature { get; set; }
+        [DataMember] public Condition condition { get; set; }
+        [DataMember] public Day[] days { get; set; }
+        [DataMember] public Hour[] hours { get; set; }
+        [DataMember] public Interval[] minutely { get; set; }
+        [DataMember] public string code { get; set; }
+        [DataMember] public string updateTime { get; set; }
+        [DataMember] public Metadata refer { get; set; }
+    }
+    readonly Report current;
+    Report daily, hourly, minutes;
+    DateTimeOffset currentRead, dailyRead, hourlyRead;
+    static Report Read(Stream stream) {
+        return (Report)new DataContractJsonSerializer(typeof(Report)).ReadObject(stream);
+    }
+    static Report Read(byte[] bytes) {
+        using (var input = new MemoryStream(bytes, false)) return Read(input);
+    }
+    static Sky Kind(string code) {
+        int n;
+        if (!int.TryParse(code, out n)) return Sky.Unknown;
+        switch (n) {
+            case 100: return Sky.Sun;
+            case 150: return Sky.Moon;
+            case 101: case 102: case 103: return Sky.PartlySunny;
+            case 151: case 152: case 153: return Sky.PartlyCloudy;
+            case 104: return Sky.Cloud;
+            case 300: case 350: return Sky.Shower;
+            case 301: case 351: return Sky.Downpour;
+            case 302: case 303: return Sky.Storm;
+            case 304: return Sky.Hail;
+            case 305: case 314: return Sky.LightRain;
+            case 306: case 315: case 399: return Sky.Rain;
+            case 309: return Sky.Drizzle;
+            case 313: return Sky.Freezing;
+            case 400: return Sky.LightSnow;
+            case 407: case 457: return Sky.SnowShower;
+            case 402: case 403: case 409: case 410: return Sky.HeavySnow;
+        }
+        if (n >= 307 && n <= 318) return Sky.HeavyRain;
+        if (n >= 400 && n <= 499) return Sky.Snow;
+        if (n >= 500 && n <= 515) return Sky.Fog;
+        return Sky.Unknown;
+    }
+
+    XuanchengWeather(Report data, DateTimeOffset stamp) {
+        current = daily = hourly = minutes = data;
+        Observed = Updated = stamp;
+        Degrees = Round(data.temperature.value.Value);
+        Icon = Kind(data.condition.code);
+        Description = data.condition.text ?? "";
+        SetAttribution();
+    }
+    void SetAttribution() {
+        Attribution = String.Join(" · ", new[]{current,daily,hourly,minutes}
+            .Where(r => r != null).SelectMany(r => new[]{r.metadata,r.refer})
+            .Where(m => m != null)
+            .SelectMany(m => (m.attributions ?? new string[0]).Concat(m.sources ?? new string[0])).Where(s => !String.IsNullOrWhiteSpace(s)).Distinct());
+    }
     internal bool Fresh(DateTimeOffset now) {
-        var age=now-Observed;
-        return age>=TimeSpan.FromMinutes(-10) && age<TimeSpan.FromMinutes(45);
+        var age = now - Observed;
+        return age >= TimeSpan.FromMinutes(-10) && age < TimeSpan.FromMinutes(45);
     }
-    XuanchengWeather(Conditions c,DateTimeOffset observed) {
-        Degrees=(int)Math.Round(c.Temperature.Value,MidpointRounding.AwayFromZero);
-        Observed=observed;
-        bool night=c.Day==0;
-        int code=c.Code ?? -1;
-        if(code==0 || code==1) { Icon=night ? Sky.Moon : Sky.Sun; Description="晴"; }
-        else if(code==2) { Icon=night ? Sky.PartlyCloudy : Sky.PartlySunny; Description="多云"; }
-        else if(code==3) { Icon=Sky.Cloud; Description="阴"; }
-        else if(code==45 || code==48) { Icon=Sky.Fog; Description="雾"; }
-        else if(code==51||code==53||code==55){Icon=Sky.Drizzle;Description="毛毛雨";}
-        else if(code==56||code==57||code==66||code==67){Icon=Sky.Freezing;Description="冻雨";}
-        else if(code==61){Icon=Sky.LightRain;Description="小雨";}
-        else if(code==63){Icon=Sky.Rain;Description="中雨";}
-        else if(code==65){Icon=Sky.HeavyRain;Description="大雨";}
-        else if(code==80||code==81){Icon=Sky.Shower;Description="阵雨";}
-        else if(code==82){Icon=Sky.Downpour;Description="强阵雨";}
-        else if(code==71||code==77){Icon=Sky.LightSnow;Description=code==77?"雪粒":"小雪";}
-        else if(code==73){Icon=Sky.Snow;Description="中雪";}
-        else if(code==75){Icon=Sky.HeavySnow;Description="大雪";}
-        else if(code==85||code==86){Icon=Sky.SnowShower;Description="阵雪";}
-        else if(code==95){Icon=Sky.Storm;Description="雷雨";}
-        else if(code==96||code==99){Icon=Sky.Hail;Description="雷暴冰雹";}
-        else { Icon=Sky.Unknown; Description=""; }
-    }
-    internal static XuanchengWeather Parse(Stream data) {
-        var response=(Response)new DataContractJsonSerializer(typeof(Response)).ReadObject(data);
-        var c=response==null ? null : response.Current;
+    internal static XuanchengWeather Parse(Stream stream) {
+        var data = Read(stream);
         DateTimeOffset observed;
-        if(c==null || !c.Temperature.HasValue || double.IsNaN(c.Temperature.Value) ||
-           c.Temperature.Value < -60 || c.Temperature.Value > 60 ||
-           !DateTimeOffset.TryParseExact(c.Time+"+08:00","yyyy-MM-dd'T'HH:mmzzz",
-                CultureInfo.InvariantCulture,DateTimeStyles.None,out observed)) return null;
-        return new XuanchengWeather(c,observed){daily=response.Daily,hourly=response.Hourly};
+        if (data == null || !Measure.Valid(data.temperature) || data.condition == null ||
+            !DateTimeOffset.TryParse(data.validTime, Invariant, DateTimeStyles.AssumeUniversal, out observed)) return null;
+        return new XuanchengWeather(data, observed);
     }
-    // Cache only one response for this district, never a history of readings.
-    const string CacheName = "XuanzhouWeatherV3";
-    const int MaxForecastBytes = 8192;
-    internal static XuanchengWeather ReadFresh(byte[] data,DateTimeOffset now) {
-        if(data==null || data.Length==0 || data.Length>MaxForecastBytes)return null;
-        try {
-            using(var input=new MemoryStream(data,false)) {
-                var value=Parse(input);
-                return value!=null && value.Fresh(now) ? value : null;
+    internal bool TryRange(DateTime local, out int low, out int high) {
+        low = high = 0;
+        if (daily == null || daily.days == null) return false;
+        foreach (var day in daily.days) {
+            DateTime start;
+            if (day == null || !Time(day.forecastStartTime, out start) || start.Date != local.Date ||
+                !Measure.Valid(day.temperatureMin) || !Measure.Valid(day.temperatureMax)) continue;
+            low = Round(day.temperatureMin.value.Value);
+            high = Round(day.temperatureMax.value.Value);
+            return high >= low;
+        }
+        return false;
+    }
+    // Refine only eligible hours. A rainfall amount is not a probability.
+    string RainPeriod(DateTime local, DateTime hour) {
+        if (minutes == null || minutes.minutely == null) return "";
+        DateTime first = DateTime.MinValue, until = first;
+        bool ended = false;
+        foreach (var m in minutes.minutely) {
+            DateTime t;
+            double mm;
+            if (m == null || !Time(m.fxTime, out t) || t.AddMinutes(5) <= local || t < hour) continue;
+            if (!Double.TryParse(m.precip, NumberStyles.Float, Invariant, out mm)) continue;
+            if (m.type != "rain" || !(mm > 0)) {
+                if (first != DateTime.MinValue) { ended = t == until; break; }
+                continue;
             }
-        } catch(SerializationException) {return null;}
-          catch(System.Xml.XmlException) {return null;}
-          catch(FormatException) {return null;}
-          catch(OverflowException) {return null;}
+            if (first == DateTime.MinValue) {
+                if (t >= hour.AddHours(1)) break;
+                first = t;
+            } else if (t != until) break;
+            until = t.AddMinutes(5);
+        }
+        if (first == DateTime.MinValue) return "";
+        return first.ToString("M月d日 HH:mm", Invariant) +
+            (ended ? "–" + until.ToString("HH:mm", Invariant) : " 起") + " 预计有雨";
+    }
+    internal string Rain(DateTime local, int threshold, out string key) {
+        key = "";
+        if (hourly == null || hourly.hours == null) return "";
+        var start = local.Date.AddHours(local.Hour);
+        foreach (var h in hourly.hours) {
+            DateTime at;
+            if (h == null || !Time(h.forecastTime, out at) || at < start || at >= start.AddHours(3)) continue;
+            var rain = h.precipitation;
+            if (rain == null || !(rain.probability >= threshold / 100.0 && rain.probability <= 1) ||
+                rain.type == "snow") continue;
+            if (String.IsNullOrEmpty(rain.type) && h.condition != null &&
+                (h.condition.text ?? "").Contains("雪") && !h.condition.text.Contains("雨")) continue;
+            key = at.ToString("yyyyMMddHH", Invariant);
+            string period = RainPeriod(local, at);
+            if (period != "") return period;
+            string what = rain.type == "rain" ? "降雨" : "降水";
+            return at.ToString("M月d日 HH时", Invariant) + what + "概率 " + Round(rain.probability.Value*100) + "%";
+        }
+        return "";
+    }
+
+    const string CacheName = "QWeatherCurrent";
+    internal static XuanchengWeather ReadFresh(byte[] bytes, DateTimeOffset now) {
+        if (bytes == null || bytes.Length == 0 || bytes.Length > 131072) return null;
+        try {
+            using (var input = new MemoryStream(bytes, false)) {
+                var current = Parse(input);
+                return current != null && current.Fresh(now) ? current : null;
+            }
+        } catch (SerializationException) { return null; }
+          catch (System.Xml.XmlException) { return null; }
+          catch (FormatException) { return null; }
+          catch (OverflowException) { return null; }
     }
     internal static XuanchengWeather Cached(Preferences p) {
+        if (!p.Configured) return null;
         try {
-            var data=Registry.GetValue(Preferences.RegistryPath,CacheName,null) as byte[];
-            if(data==null||data.Length>MaxForecastBytes+32)return null;
-            int split=Array.IndexOf(data,(byte)10);
-            if(split<=0||System.Text.Encoding.ASCII.GetString(data,0,split)!=p.Coordinates)return null;
-            var json=new byte[data.Length-split-1];
-            Array.Copy(data,split+1,json,0,json.Length);
-            return ReadFresh(json,DateTimeOffset.UtcNow);
-        } catch(IOException) {return null;}
-          catch(UnauthorizedAccessException) {return null;}
-          catch(System.Security.SecurityException) {return null;}
+            var data = Registry.GetValue(Preferences.RegistryPath, CacheName, null) as byte[];
+            if (data == null || data.Length > 131104) return null;
+            int split = Array.IndexOf(data, (byte)10);
+            if (split <= 0 || System.Text.Encoding.ASCII.GetString(data,0,split) != p.Coordinates) return null;
+            return ReadFresh(data.Skip(split+1).ToArray(), DateTimeOffset.UtcNow);
+        } catch (IOException) { return null; }
+          catch (UnauthorizedAccessException) { return null; }
+          catch (System.Security.SecurityException) { return null; }
     }
-    internal static XuanchengWeather Fetch(Preferences p, bool saveCache = true) {
-        byte[] bytes;
+    static void SaveCache(Preferences p, byte[] bytes) {
+        var prefix = System.Text.Encoding.ASCII.GetBytes(p.Coordinates + "\n");
         try {
-            bytes = OpenMeteo.Download(Url(p), MaxForecastBytes);
-        } catch (WebException) { return null; }
-          catch (InvalidDataException) { return null; }
-          catch (IOException) { return null; }
-
-        var value = ReadFresh(bytes, DateTimeOffset.UtcNow);
-        if (value != null && saveCache) SaveCache(p.Coordinates, bytes);
-        return value;
+            Registry.SetValue(Preferences.RegistryPath, CacheName, prefix.Concat(bytes).ToArray(), RegistryValueKind.Binary);
+        } catch (IOException) {} catch (UnauthorizedAccessException) {} catch (System.Security.SecurityException) {}
     }
 
-    static void SaveCache(string coordinates, byte[] bytes) {
-        var prefix = System.Text.Encoding.ASCII.GetBytes(coordinates + "\n");
-        var payload = new byte[prefix.Length + bytes.Length];
-        prefix.CopyTo(payload, 0);
-        bytes.CopyTo(payload, prefix.Length);
-        try {
-            Registry.SetValue(Preferences.RegistryPath, CacheName, payload, RegistryValueKind.Binary);
-        } catch (IOException) {}
-          catch (UnauthorizedAccessException) {}
-          catch (System.Security.SecurityException) {}
+    internal static XuanchengWeather Test(Preferences p) {
+        var sample = ReadFresh(QWeather.Download(p,QWeather.Path(p,"current")),DateTimeOffset.UtcNow);
+        if (sample == null) throw new WeatherError("未收到有效实况，请检查地点或稍后重试。");
+        return sample;
+    }
+
+    internal static XuanchengWeather Fetch(Preferences p, bool saveCache = true, XuanchengWeather previous = null) {
+        if (!p.Configured) return null;
+        return Load(p, previous, DateTimeOffset.UtcNow, kind => QWeather.Download(p,QWeather.Path(p,kind)),saveCache);
+    }
+    static Report Optional(Func<string,byte[]> fetch, string kind) {
+        try { return Read(fetch(kind)); }
+        catch (WeatherError) {} catch (IOException) {} catch (InvalidDataException) {}
+        catch (SerializationException) {} catch (System.Xml.XmlException) {}
+        catch (FormatException) {} catch (OverflowException) {}
+        return null;
+    }
+    // Keep successful observations even if one of the forecast products is unavailable.
+    internal static XuanchengWeather Load(Preferences p, XuanchengWeather old, DateTimeOffset now,
+                                         Func<string,byte[]> fetch, bool saveCache = false) {
+        XuanchengWeather result;
+        if (old != null && old.Fresh(now) && now - old.currentRead < TimeSpan.FromMinutes(p.WeatherMinutes)) {
+            result = new XuanchengWeather(old.current, old.Observed);
+            result.currentRead = old.currentRead;
+        } else {
+            byte[] bytes = fetch("current");
+            result = ReadFresh(bytes, now);
+            if (result == null) return null;
+            if (saveCache) SaveCache(p, bytes);
+            result.currentRead = now;
+        }
+        result.Updated = result.currentRead;
+        result.daily = result.hourly = result.minutes = null;
+        if (p.Daily || p.Cooling) {
+            if (old != null && old.daily != null && now - old.dailyRead < TimeSpan.FromHours(1)) {
+                result.daily = old.daily;
+                result.dailyRead = old.dailyRead;
+            } else {
+                result.daily = Optional(fetch,"daily");
+                result.dailyRead = now;
+            }
+            if (result.daily == null || result.daily.days == null) {
+                result.daily = null;
+                result.Warning = "高低温暂不可用";
+            }
+        }
+        if (p.Alerts) {
+            if (old != null && old.hourly != null && now - old.hourlyRead < TimeSpan.FromHours(1)) {
+                result.hourly = old.hourly;
+                result.hourlyRead = old.hourlyRead;
+            } else {
+                result.hourly = Optional(fetch,"hourly");
+                result.hourlyRead = now;
+            }
+            if (result.hourly == null || result.hourly.hours == null) {
+                result.hourly = null;
+                result.Warning = "逐小时预报暂不可用";
+            }
+        }
+        if (p.MinuteForecast) {
+            result.minutes = Optional(fetch,"minutely");
+            DateTime update;
+            if (result.minutes == null || result.minutes.code != "200" || result.minutes.minutely == null ||
+                !Time(result.minutes.updateTime, out update) ||
+                Math.Abs((now.ToOffset(China).DateTime-update).TotalMinutes) > 20) {
+                result.minutes = null;
+                result.Warning = result.hourly==null ? "分钟降水暂不可用" : "当前使用逐小时降水预报";
+            }
+        }
+        result.SetAttribution();
+        return result;
     }
 }

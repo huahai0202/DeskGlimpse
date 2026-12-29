@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Automation;
@@ -10,6 +10,7 @@ using System.Windows.Media.Imaging;
 internal sealed class SmoothText : Control {
     const int Samples=4;
     internal int SmallSuffixLength {get;set;}
+    internal double MinFitSize {get;set;}
     string text="";
     internal string Text {
         get {return text;}
@@ -28,12 +29,21 @@ internal sealed class SmoothText : Control {
             new FrameworkPropertyMetadata(Brushes.White,FrameworkPropertyMetadataOptions.AffectsRender));
     }
 
+    void SizeSuffix(FormattedText run,double size) {
+        if(SmallSuffixLength>0 && Text.Length>SmallSuffixLength)
+            run.SetFontSize(size*.69,Text.Length-SmallSuffixLength,SmallSuffixLength);
+    }
+
     FormattedText Format(double width) {
         var run=new FormattedText(Text,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
             new Typeface(FontFamily,FontStyle,FontWeight,FontStretch),FontSize,Foreground,
             VisualTreeHelper.GetDpi(this).PixelsPerDip);
-        if(SmallSuffixLength>0 && Text.Length>SmallSuffixLength)
-            run.SetFontSize(FontSize*.69,Text.Length-SmallSuffixLength,SmallSuffixLength);
+        SizeSuffix(run,FontSize);
+        if(MinFitSize>0 && width>0 && run.Width>width){
+            double size=Math.Max(MinFitSize,FontSize*(width-.5)/run.Width);
+            run.SetFontSize(size);
+            SizeSuffix(run,size);
+        }
         if(width>0 && run.Width>width) {
             run.MaxTextWidth=width;
             run.MaxLineCount=1;

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
@@ -186,6 +186,7 @@ internal sealed partial class Settings : Window {
         off.Margin=new Thickness(0,12,0,0);pane.Children.Add(off);
         Action showOff=delegate{off.Visibility=weatherSwitch.IsChecked==true?Visibility.Collapsed:Visibility.Visible;};
         weatherSwitch.Checked+=delegate{showOff();};weatherSwitch.Unchecked+=delegate{showOff();};showOff();
+        Credentials();
         Section("预报地点");
         var input=new TextBox{Text=p.City,MaxLength=72,Margin=new Thickness(0,0,8,0)};
         AutomationProperties.SetName(input,"城市名或坐标");
@@ -211,11 +212,14 @@ internal sealed partial class Settings : Window {
             var q=input.Text.Trim();
             search.IsEnabled=false;error.Text="";search.Content="查询中";
             try{
-                var matches=await Task.Run(()=>Place.Search(q));
+                var draft=p.Copy();
+                if(!q.Contains(",")&&!q.Contains("，"))Configure(draft);
+                var matches=await Task.Run(()=>Place.Search(q,draft));
                 if(!IsLoaded||q!=input.Text.Trim())return;
                 if(matches.Length==0){error.Text="未找到城市，请尝试地级市名或拼音。";return;}
                 searched=q;results.ItemsSource=matches;results.SelectedIndex=0;results.Visibility=Visibility.Visible;
             }catch(ArgumentException ex){error.Text=ex.Message;}
+            catch(WeatherError ex){error.Text=ex.Message;}
             catch(Exception){error.Text="查询失败，请检查网络或改用坐标。";}
             finally{search.Content="搜索";search.IsEnabled=true;}
         };
@@ -229,13 +233,21 @@ internal sealed partial class Settings : Window {
         Section("天气显示");
         Depends(weatherSwitch,group);
         Check("显示今日高低温",p.Daily,v=>p.Daily=v);
-        Num("预报刷新间隔",p.WeatherMinutes,Preferences.WeatherMinutesRange,"分钟",v=>p.WeatherMinutes=v);
+        Num("实况刷新间隔",p.WeatherMinutes,Preferences.WeatherMinutesRange,"分钟",v=>p.WeatherMinutes=v);
+        Check("未来两小时雨强",p.RainChart,v=>p.RainChart=v,"每根柱子代表 5 分钟，无雨时自动隐藏。");
+        Section("气象预警与降温");
+        Depends(weatherSwitch,group);
+        var warnings=Check("显示气象预警",p.Warnings,v=>p.Warnings=v,"在组件下方按级别列出，点击查看预警原文。");
+        var pulse=Check("橙色、红色预警图标呼吸闪烁",p.PriorityPulse,v=>p.PriorityPulse=v,"开启外观动画后生效。");
+        Depends(warnings,pulse);
+        var cooling=Check("明日降温提醒",p.Cooling,v=>p.Cooling=v,"比较今明两天的最高温，点击提醒可关闭。");
+        Num("降温达到",p.CoolingDegrees,Preferences.DropRange,"°C",v=>p.CoolingDegrees=v,cooling);
         Section("降雨提醒");
         Depends(weatherSwitch,group);
         var alerts=Check("未来 3 小时有雨时提醒",p.Alerts,v=>p.Alerts=v);
         Num("降雨概率阈值",p.Threshold,Preferences.ThresholdRange,"%",v=>p.Threshold=v,alerts);
-        Note("提醒保留在组件下方，点击可关闭。每两小时最多提醒一次。");
-        var hint=Txt("北京时间     Open-Meteo (CC BY 4.0)",12,Muted);
+        Note("达到阈值后，优先显示分钟预报时段。点击提醒可关闭。");
+        var hint=Txt("北京时间     和风天气 · 每 5 分钟检查降雨，每两小时最多提醒一次。",12,Muted);
         hint.Margin=new Thickness(0,4,0,0);pane.Children.Add(hint);
     }
     void Save(){

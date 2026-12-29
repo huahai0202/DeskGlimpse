@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -7,6 +7,17 @@ using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 
 internal partial class Widget {
+    string forecastError;
+    void UpdateWeatherStatus() {
+        string status=!committed.Configured ? "尚未配置" : forecastError;
+        if (String.IsNullOrEmpty(status))
+            status=weather==null ? "等待实况" : "上次更新 "+weather.Updated.ToOffset(TimeSpan.FromHours(8)).ToString("HH:mm")+
+                (weather.Warning==null ? "" : "\n"+weather.Warning);
+        var dialog=settings as Settings;
+        if(dialog!=null)dialog.WeatherStatus=status;
+        AutomationProperties.SetHelpText(weatherRow,"和风天气 · "+status);
+    }
+
     readonly Grid rangeLine=new Grid{Visibility=Visibility.Collapsed,Width=DayWidth,Height=20,VerticalAlignment=VerticalAlignment.Bottom,Margin=new Thickness(0,0,0,.5),Background=Ink("#01FFFFFF")};
     readonly TextBlock lowText=Text(13,"#FFFFFF"),highText=Text(13,"#FFFFFF");
     readonly Ellipse marker=new Ellipse{Width=7,Height=7,Fill=Brushes.White,Stroke=Ink("#9A31485A"),StrokeThickness=1};

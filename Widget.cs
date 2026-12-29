@@ -11,7 +11,7 @@ using System.Globalization;
 
 [assembly: AssemblyTitle("耳机电量")]
 [assembly: AssemblyDescription("时间、天气、蓝牙耳机与飞智手柄电量")]
-[assembly: AssemblyVersion("3.3.1.0")]
+[assembly: AssemblyVersion("3.5.5.0")]
 
 internal partial class Widget : Window {
     static SolidColorBrush Ink(string hex) {
@@ -49,10 +49,16 @@ internal partial class Widget : Window {
     StackPanel CreateWeatherRow() {
         var row=new StackPanel {Orientation=Orientation.Horizontal,Height=60,
             HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Bottom};
-        weatherIcon.Width=weatherIcon.Height=46;
+        // A horizontal StackPanel measures its children with unbounded width.
+        // Reserve the full icon and a rounding margin before measuring either label.
+        const double iconSize=46, gap=9;
+        weatherIcon.Width=weatherIcon.Height=iconSize;
         row.Children.Add(weatherIcon);
-        var text=new StackPanel {MinWidth=54,Margin=new Thickness(9,-3,0,0),VerticalAlignment=VerticalAlignment.Center};
+        var text=new StackPanel {MinWidth=54,MaxWidth=DayWidth-iconSize-gap-2,
+            Margin=new Thickness(gap,-3,0,0),VerticalAlignment=VerticalAlignment.Center};
         degrees.SmallSuffixLength=2;
+        degrees.MinFitSize=21;
+        city.MinFitSize=10;
         degrees.HorizontalAlignment=city.HorizontalAlignment=HorizontalAlignment.Center;
         city.Margin=new Thickness(0,-1,0,0);
         text.Children.Add(degrees);
@@ -75,7 +81,7 @@ internal partial class Widget : Window {
         timeRow.Children.Add(dateLine);
         weatherRow=CreateWeatherRow();
         System.Windows.Automation.AutomationProperties.SetHelpText(weatherRow,
-            "天气由 Open-Meteo 提供，https://open-meteo.com/，CC BY 4.0，已取整。");
+            "和风天气 · 北京时间");
         left.Children.Add(timeRow);
         left.Children.Add(weatherRow);
         UpdateClock(DateTime.Now);
@@ -97,10 +103,16 @@ internal partial class Widget : Window {
             StartSky(sky);
         }
         string t=(value==null ? "—" : value.Degrees.ToString(CultureInfo.InvariantCulture))+"°C";
-        string label=value==null || value.Description=="" ? options.City : options.City+"  ·  "+value.Description;
+        string label=options.City;
+        if(value!=null&&!String.IsNullOrEmpty(value.Description)){
+            string gap=label.Length+value.Description.Length>4?"·":"  ·  ";
+            label+=gap+value.Description;
+        }
+        if(value==null&&!options.Configured) label=options.City+" · 待设置";
         if(degrees.Text!=t)degrees.Text=t;
         if(city.Text!=label)city.Text=label;
         UpdateSummary(value);
+        UpdateWeatherStatus();
     }
     internal static TimeSpan RetryDelay(int failures) {
         return TimeSpan.FromSeconds(failures==1 ? 3 : failures==2 ? 10 :
@@ -108,7 +120,7 @@ internal partial class Widget : Window {
     }
     void ScheduleRetry() {
         weatherRetry.Stop();
-        if((!timer.IsEnabled&&!committed.Alerts) || !committed.Weather || failures==0 || closing)return;
+        if(!committed.Configured||(!timer.IsEnabled&&!committed.BackgroundWeather) || !committed.Weather || failures==0 || closing)return;
         var wait=nextWeather-DateTimeOffset.UtcNow;
         weatherRetry.Interval=wait>TimeSpan.Zero ? wait : TimeSpan.FromMilliseconds(100);
         weatherRetry.Start();
@@ -116,7 +128,8 @@ internal partial class Widget : Window {
     async void RefreshDay(bool manual=false) {
         if(closing)return;
         UpdateClock(DateTime.Now);
-        if(!committed.Weather)return;
+        if(!committed.Weather||!committed.Configured)return;
+        RefreshSignals(manual);
         var now=DateTimeOffset.UtcNow;
         if(weather!=null && !weather.Fresh(now)) {
             weather=null;
@@ -134,29 +147,38 @@ internal partial class Widget : Window {
         lastAttempt=now;
         if(!PreviewingCity&&weather==null && failures==0)city.Text=committed.City+"  ·  获取中";
         var requested = committed;
+        var previous = manual ? null : weather;
+        string error = null;
         XuanchengWeather read = null;
         try {
-            read = await Task.Run(() => XuanchengWeather.Fetch(requested));
+            read = await Task.Run(() => XuanchengWeather.Fetch(requested,true,previous));
+        } catch (WeatherError ex) {
+            error=ex.Message;
         } catch (Exception ex) {
-            System.Diagnostics.Trace.TraceWarning("Forecast: {0}", ex.Message);
+            System.Diagnostics.Trace.TraceWarning("Forecast: {0}", ex.GetType().Name);
         } finally {
             fetching = false;
         }
+        if (requested.SameSource(committed)) forecastError = error;
         CompleteForecast(requested, read, DateTimeOffset.UtcNow);
     }
 
     void CompleteForecast(Preferences requested, XuanchengWeather read, DateTimeOffset now) {
         if (closing || !committed.Weather) return;
-        // Saving unrelated settings creates a new Preferences instance. Only
-        // discard results for a different location, even when alerts run hidden.
-        if (requested.Coordinates != committed.Coordinates) {
-            if (timer.IsEnabled || committed.Alerts) RefreshDay();
+        // Ignore replies for a previous city, credential or forecast selection.
+        if (!requested.SameForecast(committed)) {
+            if (timer.IsEnabled || committed.BackgroundWeather) RefreshDay();
             return;
         }
         if (read != null && read.Fresh(now)) {
             weather = read;
             failures = 0;
-            nextWeather = now.AddMinutes(committed.WeatherMinutes);
+            forecastError=null;
+            nextWeather = now.AddMinutes(committed.MinuteForecast ? 5 : committed.WeatherMinutes);
+            if(committed.MinuteForecast) {
+                var due=weather.Updated.AddMinutes(committed.WeatherMinutes);
+                if(due>now && due<nextWeather)nextWeather=due;
+            }
             PresentWeather(DisplayedWeather);
             return;
         }
@@ -168,7 +190,12 @@ internal partial class Widget : Window {
                 city.Text = committed.City + "  ·  重试中";
             }
         }
+        UpdateWeatherStatus();
         nextWeather = now + RetryDelay(++failures);
+        if(forecastError!=null){
+            nextWeather=now.AddMinutes(5);
+            if (weather==null && !PreviewingCity) city.Text=committed.City+" · 检查设置";
+        }
         ScheduleRetry();
     }
 
@@ -255,7 +282,7 @@ internal partial class Widget : Window {
     internal void SetReadingEnabled(bool enabled) {
         if(closing || timer.IsEnabled==enabled) return;
         if(enabled) { timer.Start();CheckTone(true); padTimer.Start(); RefreshPad(); RefreshData(); RefreshDay(); minuteTimer.Start(); }
-        else { timer.Stop(); padTimer.Stop(); minuteTimer.IsEnabled=committed.Weather&&committed.Alerts;if(!minuteTimer.IsEnabled)weatherRetry.Stop(); }
+        else { timer.Stop(); padTimer.Stop(); minuteTimer.IsEnabled=committed.Weather&&committed.BackgroundWeather;if(!minuteTimer.IsEnabled)weatherRetry.Stop(); }
         SetMotion();
     }
 

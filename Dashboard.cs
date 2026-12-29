@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Windows.Media.Effects;
 using System.Windows;
 using System.Windows.Controls;
@@ -75,6 +75,7 @@ internal partial class Widget {
         frames.IsEnabled=Animate&&options.Weather&&shownSky.HasValue&&shownSky!=XuanchengWeather.Sky.Unknown;
         if(!frames.IsEnabled&&skyFrames[0]!=null)weatherIcon.Source=skyFrames[0];
         Pulse(audioRow.Bolt);Pulse(padRow.Bolt);
+        RefreshSignalView();
     }
     void Frame(object sender,EventArgs e){
         frameIndex=(frameIndex+1)%skyFrames.Length;
@@ -94,6 +95,7 @@ internal partial class Widget {
         if(lastGame!=null)PresentPad(lastGame);
         Present(lastAudio,lastMessage);
         RangePalette();
+        RefreshSignalView();
     }
     async void CheckTone(bool force){
         if(toneBusy||closing||options.Tone!="自动"||!timer.IsEnabled)return;
@@ -124,11 +126,12 @@ internal partial class Widget {
         host.Children.Add(body);
         Content=host;
         BuildRange();
+        BuildSignals();
         BuildRainLine();
         frames.Tick+=Frame;
         Loaded+=delegate{
             if (committed.Weather && committed.Alerts) UpdateSummary(DisplayedWeather);
-            if(!timer.IsEnabled&&committed.Weather&&committed.Alerts){
+            if(!timer.IsEnabled&&committed.Weather&&committed.BackgroundWeather){
                 RefreshDay();minuteTimer.Start();
             }
         };
@@ -164,7 +167,7 @@ internal partial class Widget {
         // Keep the rail centered under the weather even when columns swap or devices are hidden.
         rangeLine.HorizontalAlignment=right ? dayPanel.HorizontalAlignment : HorizontalAlignment.Center;
         dayPanel.VerticalAlignment=options.Weather&&!options.Clock ? VerticalAlignment.Bottom : VerticalAlignment.Center;
-        double contentHeight=mainView.Height+LayoutRainLine(width);
+        double contentHeight=mainView.Height+LayoutSignals(width)+LayoutRainLine(width);
         var area=SystemParameters.WorkArea;
         double scale=Math.Min(options.Scale/100.0,Math.Min((area.Width-16)/(width+18),(area.Height-16)/(contentHeight+10)));
         scale=Math.Max(.45,scale);
@@ -182,6 +185,7 @@ internal partial class Widget {
         bool range=options.Weather&&options.Daily&&value!=null&&value.Fresh(now)&&value.TryRange(cn,out low,out high);
         ShowRange(range,low,high,value==null?0:value.Degrees);
 
+        RefreshSignalView();
         // Rain alerts always follow saved settings, even while previewing another city.
         if(!IsLoaded||!committed.Weather||!committed.Alerts||weather==null||!weather.Fresh(now))return;
         string key;
@@ -202,22 +206,24 @@ internal partial class Widget {
     void ApplyPreferences(Preferences p){
         var old=committed;
         EndPreview();
-        bool changedCity=old.Coordinates!=p.Coordinates;
+        bool changedCity=!old.SameSource(p);
         options=committed=p;
+        ResetSignals(old,p);
         if(changedCity){
             rain = new RainNotice(p.Coordinates);
             if (persistRain) RainNoticeStore.Save(rain);
-            weather=null;failures=0;weatherRetry.Stop();
+            weather=null;forecastError=null;failures=0;weatherRetry.Stop();
             nextWeather=lastAttempt=DateTimeOffset.MinValue;
         }
-        if(old.WeatherMinutes!=p.WeatherMinutes||old.Weather!=p.Weather)nextWeather=DateTimeOffset.MinValue;
+        if(old.WeatherMinutes!=p.WeatherMinutes||old.Weather!=p.Weather||!old.SameForecast(p))
+            nextWeather=lastAttempt=DateTimeOffset.MinValue;
         timer.Interval=TimeSpan.FromSeconds(p.HeadSeconds);
         padTimer.Interval=TimeSpan.FromSeconds(p.PadSeconds);
-        if(!p.Weather||!p.Alerts&&!timer.IsEnabled)weatherRetry.Stop();
+        if(!p.Weather||!p.BackgroundWeather&&!timer.IsEnabled)weatherRetry.Stop();
         RenderPreferences(p);
-        minuteTimer.IsEnabled=timer.IsEnabled||(IsLoaded&&p.Weather&&p.Alerts);
+        minuteTimer.IsEnabled=timer.IsEnabled||(IsLoaded&&p.Weather&&p.BackgroundWeather);
         if(timer.IsEnabled)RefreshAll();
-        else if(IsLoaded&&options.Weather&&options.Alerts)RefreshDay();
+        else if(IsLoaded&&options.Weather&&options.BackgroundWeather)RefreshDay();
     }
     void RenderPreferences(Preferences p){
         options=p;
@@ -272,6 +278,7 @@ internal partial class Widget {
         bool wasDark=darkInk;
         var dialog=new Settings(committed.Copy(),ApplyPreferences,PreviewPreferences);
         settings=dialog;
+        UpdateWeatherStatus();
         dialog.Closed+=delegate {
             settings=null;
             if(closing||options==committed)return;
@@ -284,5 +291,6 @@ internal partial class Widget {
     void StopDashboard(){
         frames.Stop();
         if(settings!=null)settings.Close();
+        if(details!=null)details.Close();
     }
 }

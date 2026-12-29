@@ -47,15 +47,15 @@ internal static class StateTests {
 
     static void WeatherInput() {
         using (var input = new MemoryStream(new byte[8192]))
-            Check(OpenMeteo.ReadLimited(input, 8192).Length == 8192, "Exact byte limit");
+            Check(QWeather.ReadLimited(input, 8192).Length == 8192, "Exact byte limit");
         try {
             using (var input = new MemoryStream(new byte[8193]))
-                OpenMeteo.ReadLimited(input, 8192);
+                QWeather.ReadLimited(input, 8192);
             throw new Exception("Excess bytes accepted");
         } catch (InvalidDataException) {}
-        var data = Encoding.UTF8.GetBytes(@"{""results"":[null,
-            {""name"":""A"",""country_code"":""CN"",""latitude"":91,""longitude"":42},
-            {""name"":""B"",""country_code"":""CN"",""latitude"":39,""longitude"":116}]}");
+        var data = Encoding.UTF8.GetBytes(@"{""location"":[null,
+            {""name"":""A"",""lat"":""91.0"",""lon"":""42""},
+            {""name"":""B"",""lat"":""39.12345"",""lon"":""116.4""}]}");
         var places = Place.Parse(data);
         Check(places.Length == 1 && places[0].Name == "B", "Filter invalid geocoding results");
     }

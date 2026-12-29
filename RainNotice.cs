@@ -62,7 +62,7 @@ internal sealed class RainNotice {
 }
 
 internal static class RainNoticeStore {
-    const string ValueName = "RainNotice";
+    const string ValueName = "QWeatherRainNotice";
 
     internal static RainNotice Load(string coordinates) {
         string[] data = null;
