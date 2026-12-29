@@ -28,7 +28,7 @@ public sealed class Preferences {
         return Coordinates == other.Coordinates && ApiHost == other.ApiHost && ProtectedKey == other.ProtectedKey;
     }
     public Preferences Copy(){return (Preferences)MemberwiseClone();}
-    internal const string RegistrySubKey = @"Software\HeadsetMeter";
+    internal const string RegistrySubKey = @"Software\DeskGlimpse";
     internal const string RegistryPath = @"HKEY_CURRENT_USER\" + RegistrySubKey;
     // The editor, preview and stored settings must accept exactly the same ranges.
     internal sealed class Limits {
@@ -82,7 +82,24 @@ public sealed class Preferences {
             Registry.SetValue(RegistryPath,"OptionsV4",m.ToArray(),RegistryValueKind.Binary);
         }
     }
+    // Preserve the original DPAPI payload and its registry type on first launch.
+    internal static void ImportLegacySettings(RegistryKey root) {
+        using (var source = root.OpenSubKey(@"Software\HeadsetMeter")) {
+            if (source == null) return;
+            using (var existing = root.OpenSubKey(RegistrySubKey))
+                if (existing != null) return;
+            using (var target = root.CreateSubKey(RegistrySubKey)) {
+                foreach (var name in new[] { "OptionsV4", "OptionsV3", "QWeatherCurrent", "QWeatherRainNotice", "DismissedDrop" }) {
+                    var data = source.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+                    if (data != null) target.SetValue(name, data, source.GetValueKind(name));
+                }
+            }
+        }
+    }
+
     public static Preferences Load(){
+        try { ImportLegacySettings(Registry.CurrentUser); }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("Settings migration: {0}", ex.Message); }
         try{
             // Read legacy appearance and device fields without overwriting the old settings.
             var bytes=Registry.GetValue(RegistryPath,"OptionsV4",null) as byte[]

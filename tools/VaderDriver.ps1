@@ -46,7 +46,7 @@ if ($Action -eq 'Remove') {
     if ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ne $expected) { throw 'Unexpected file.' }
     if ((Read-Host 'Remove only the HeadsetMeterVader4 driver? Type YES') -cne 'YES') { return }
     & $sc stop $service
-    if ($LASTEXITCODE -notin @(0,1062)) { throw 'Close HeadsetMeter and restart Windows before retrying removal.' }
+    if ($LASTEXITCODE -notin @(0,1062)) { throw 'Close DeskGlimpse and restart Windows before retrying removal.' }
     Invoke-VaderService -Arguments @('delete',$service)
     Remove-Item -LiteralPath $dest
 } else {

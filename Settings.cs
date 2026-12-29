@@ -262,7 +262,7 @@ internal sealed partial class Settings : Window {
         p=draft;apply=save;preview=showPreview;
         pending.Tick+=delegate{PreviewDraft();};
         Closed+=delegate{finished=true;pending.Stop();};
-        Title="HeadsetMeter 设置";Width=Math.Min(502,SystemParameters.WorkArea.Width-28);Height=Math.Min(572,SystemParameters.WorkArea.Height-32);
+        Title="DeskGlimpse 设置";Width=Math.Min(502,SystemParameters.WorkArea.Width-28);Height=Math.Min(572,SystemParameters.WorkArea.Height-32);
         MinWidth=Math.Min(408,Width);MinHeight=Math.Min(348,Height);WindowStartupLocation=WindowStartupLocation.CenterScreen;
         FontFamily=new FontFamily("Segoe UI, Microsoft YaHei UI");FontSize=13;Foreground=Ink(InkColor);Background=Brushes.White;
         UseLayoutRounding=true;TextOptions.SetTextFormattingMode(this,TextFormattingMode.Display);

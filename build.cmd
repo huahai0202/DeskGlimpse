@@ -13,9 +13,9 @@ set "sources=%sources% Place.cs QWeather.cs XuanchengWeather.cs RainNotice.cs Da
 set "sources=%sources% AudioDevices.cs EarbudArt.cs Gamepad.cs VaderXbox.cs VaderHid.cs VaderArt.cs"
 
 if /i "%~1"=="test" goto test
-"%compiler%" /nologo /codepage:65001 /target:winexe /optimize+ /out:HeadsetMeter.exe %refs% %sources%
+"%compiler%" /nologo /codepage:65001 /target:winexe /optimize+ /out:DeskGlimpse.exe %refs% %sources%
 if errorlevel 1 exit /b 1
-echo Built HeadsetMeter.exe
+echo Built DeskGlimpse.exe
 exit /b 0
 
 :test

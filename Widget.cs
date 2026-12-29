@@ -9,9 +9,10 @@ using System.Threading.Tasks;
 using System.Reflection;
 using System.Globalization;
 
-[assembly: AssemblyTitle("耳机电量")]
+[assembly: AssemblyTitle("DeskGlimpse")]
+[assembly: AssemblyProduct("DeskGlimpse")]
 [assembly: AssemblyDescription("时间、天气、蓝牙耳机与飞智手柄电量")]
-[assembly: AssemblyVersion("3.5.5.0")]
+[assembly: AssemblyVersion("3.5.6.0")]
 
 internal partial class Widget : Window {
     static SolidColorBrush Ink(string hex) {
@@ -221,7 +222,7 @@ internal partial class Widget : Window {
         this.persistRain = persistRain;
         rain = persistRain ? RainNoticeStore.Load(initial.Coordinates) : new RainNotice(initial.Coordinates);
         committed=options=initial;
-        Title="耳机电量";
+        Title="DeskGlimpse";
         WindowStyle=WindowStyle.None;
         ResizeMode=ResizeMode.NoResize;
         AllowsTransparency=true;
@@ -309,6 +310,7 @@ internal partial class Widget : Window {
     [STAThread]
     static void Main() {
         bool first;
+        // Share the mutex with pre-rename versions to avoid duplicate widgets.
         using(var instance=new System.Threading.Mutex(true,@"Local\HeadsetMeter.8DA6CA85",out first)) {
             if(!first) return;
             try {

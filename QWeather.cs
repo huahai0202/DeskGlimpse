@@ -14,7 +14,7 @@ internal sealed class WeatherError : Exception {
 
 internal static class QWeather {
     const int TimeoutMs = 8000;
-    static readonly string UserAgent = "HeadsetMeter/" +
+    static readonly string UserAgent = "DeskGlimpse/" +
         typeof(QWeather).Assembly.GetName().Version.ToString(3);
 
     internal static string NormalizeHost(string value) {

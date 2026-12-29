@@ -177,7 +177,7 @@ internal partial class Widget {
 
     void UpdateTitle() {
         var reading = padRow.Number.Text;
-        string title = headphoneTitle + "  ·  黑武士4 " + padRow.Status.Text +
+        string title = "DeskGlimpse · " + headphoneTitle + "  ·  黑武士4 " + padRow.Status.Text +
             (padRow.Unit.Visibility == Visibility.Visible ? " " + reading + "%" :
                 reading == "—" ? "" : " 电量" + reading);
         if (Title != title) Title = title;

@@ -1,17 +1,19 @@
 <p align="center">
-  <img src="docs/banner.png" width="100%" alt="HeadsetMeter v3.5.5 · Windows 11 透明桌面组件，显示时间、天气、蓝牙耳机和飞智手柄电量">
+  <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v3.5.6 · Windows 11 透明桌面组件，显示时间、天气、蓝牙耳机和飞智手柄电量">
 </p>
 
 <p align="center">
-  <a href="https://github.com/huahai0202/HeadsetMeter/releases/latest/download/HeadsetMeter.exe"><img src="docs/download.svg" width="220" alt="下载 HeadsetMeter.exe"></a>
+  <a href="https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse.exe"><img src="docs/download.svg" width="220" alt="下载 DeskGlimpse.exe"></a>
 </p>
 
 <p align="center">
-  Windows 11 x64 &nbsp; · &nbsp; 单文件运行 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/HeadsetMeter/releases/tag/v3.5.5">v3.5.5 更新说明</a> &nbsp; · &nbsp; <a href="tools/README.md">白灯驱动说明</a>
+  Windows 11 x64 &nbsp; · &nbsp; 单文件运行 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v3.5.6">v3.5.6 更新说明</a> &nbsp; · &nbsp; <a href="tools/README.md">白灯驱动说明</a>
 </p>
 
-**HeadsetMeter** 是固定在 Windows 主屏幕右上角的透明桌面组件。看一眼时间、天气和耳机、手柄的剩余电量。只要右上角的桌面露出来，就能看到组件，应用窗口可以自然盖住它。
+**DeskGlimpse** 是固定在 Windows 主屏幕右上角的透明桌面组件。看一眼时间、天气和耳机、手柄的剩余电量。只要右上角的桌面露出来，就能看到组件，应用窗口可以自然盖住它。
 
+> **从 HeadsetMeter 升级**　先退出旧版，再运行 DeskGlimpse.exe。首次启动会自动沿用原有设置和加密的天气凭据。已设置开机自启的用户，请将启动目标改为新文件。
+>
 > **从 v3.3.1 升级？** v3.5.5 已切换到和风天气。要继续显示天气，请在「设置 → 天气」中[填写个人 API Host 和 API Key](#配置和风天气)。只看时间和设备电量可以直接运行。
 
 ## 桌面预览
@@ -28,7 +30,7 @@
 
 ## 快速上手
 
-1. [下载 HeadsetMeter.exe](https://github.com/huahai0202/HeadsetMeter/releases/latest/download/HeadsetMeter.exe)，放到固定目录，双击运行。按 <kbd>Win</kbd> + <kbd>D</kbd> 查看桌面。
+1. [下载 DeskGlimpse.exe](https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse.exe)，放到固定目录，双击运行。按 <kbd>Win</kbd> + <kbd>D</kbd> 查看桌面。
 2. 右键组件，打开 **设置 → 模块**。时间、天气、蓝牙耳机和飞智黑武士 4 可以分别开关。
 3. 在 **外观** 中调整颜色、字体、缩放、设备顺序和间距。桌面会实时预览。点击 **保存** 或按 <kbd>Ctrl</kbd> + <kbd>S</kbd> 应用设置，按 <kbd>Esc</kbd> 撤销预览。
 
@@ -126,17 +128,17 @@
 
 连接多副耳机时，优先显示有读数的设备，再按名称排序。仅支持低功耗蓝牙或使用专用 USB 接收器的耳机可能无法识别。
 
-时间和设备电量可离线使用。设置保存在当前用户的 `HKCU\Software\HeadsetMeter`。设备数据和壁纸留在本机，程序不记录手柄按键。
+时间和设备电量可离线使用。设置保存在当前用户的 `HKCU\Software\DeskGlimpse`。设备数据和壁纸留在本机，程序不记录手柄按键。
 
 ## 开发与构建
 
 **C# · WPF · .NET Framework 4.x · Win32**　使用 Windows 自带的 C# 编译器，无需下载 NuGet 包。
 
-在 Windows 11 x64 上[下载源码](https://github.com/huahai0202/HeadsetMeter/archive/refs/heads/main.zip)并解压。双击根目录的 [`build.cmd`](build.cmd) 即可构建，或在项目目录中运行以下命令。启动新版本前请先退出已运行的小组件。
+在 Windows 11 x64 上[下载源码](https://github.com/huahai0202/DeskGlimpse/archive/refs/heads/main.zip)并解压。双击根目录的 [`build.cmd`](build.cmd) 即可构建，或在项目目录中运行以下命令。启动新版本前请先退出已运行的小组件。
 
 ```powershell
 .\build.cmd
-.\HeadsetMeter.exe
+.\DeskGlimpse.exe
 ```
 
 运行 `.\build.cmd test` 可以单独编译并执行 `tests` 目录中的六组测试，覆盖设备协议、刷新、界面、状态持久化、天气接口和天气提醒。测试程序生成在 `bin\tests` 中，不覆盖正式程序。界面测试需要 Windows 桌面会话，手柄与天气边界用例使用模拟数据。
