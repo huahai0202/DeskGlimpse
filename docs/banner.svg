@@ -1,15 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="320" viewBox="0 0 1120 320" role="img" aria-labelledby="name description">
   <title id="name">DeskGlimpse</title>
-  <desc id="description">Windows 11 桌面时钟、天气与设备电量</desc>
+  <desc id="description">Windows 11 原生 Rust 桌面时钟、天气与设备电量</desc>
   <defs>
     <linearGradient id="night" x2=".3" y2="1">
       <stop stop-color="#081425"/><stop offset="1" stop-color="#223d61"/>
     </linearGradient>
     <radialGradient id="aurora">
-      <stop stop-color="#63d2c4" stop-opacity=".5"/><stop offset="1" stop-color="#3b83b9" stop-opacity="0"/>
+      <stop stop-color="#619be8" stop-opacity=".5"/><stop offset="1" stop-color="#3b83b9" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="meter">
-      <stop stop-color="#35cabb"/><stop offset="1" stop-color="#80ffdc"/>
+      <stop stop-color="#58b9ff"/><stop offset="1" stop-color="#a6deff"/>
     </linearGradient>
     <clipPath id="corners"><rect width="1120" height="320" rx="22"/></clipPath>
   </defs>
@@ -21,15 +21,15 @@
       <circle cx="518" cy="54" r="1.6"/><circle cx="667" cy="27" r=".9"/><circle cx="884" cy="43" r="1.2"/>
       <circle cx="1055" cy="55" r="1"/><circle cx="446" cy="165" r="1.1"/><circle cx="583" cy="106" r=".9"/>
     </g>
-    <circle cx="498" cy="142" r="19" fill="#d6fff5" opacity=".9"/>
+    <circle cx="498" cy="142" r="19" fill="#e1f2ff" opacity=".9"/>
     <path fill="#264568" d="M0 252l125 17 81-21 61 9 103-34 33 6 97-48 53 24 34-9 96 42 141-27 92 11 139-49 65 13v134H0z"/>
     <path fill="#152e4c" d="M0 233l85 19 126 33 149-29 61 6 110-26 54 15 57-23 60 21 118-14 85 24 126-33 89-43v137H0z"/>
     <path fill="#0b1b30" d="M0 256l63 9 68 20 153 19 131-32 49 3 83-20 101 17 96-10 135 5 134-12 107-25v90H0z"/>
     <g transform="translate(58 82)">
-      <rect width="30" height="15" rx="4" fill="none" stroke="#86f4da" stroke-width="2"/>
-      <path stroke="#86f4da" stroke-width="3" stroke-linecap="round" d="M34 6v3M6 5v5m6-5v5m6-5v5"/>
-      <text x="48" y="13" fill="#96f2df" font-size="15" letter-spacing="2.5" font-weight="bold">WINDOWS 11</text>
-      <text y="87" x="-4" font-size="63" font-weight="bold" letter-spacing="-2">Desk<tspan fill="#79f1d7">Glimpse</tspan></text>
+      <rect width="30" height="15" rx="4" fill="none" stroke="#86caff" stroke-width="2"/>
+      <path stroke="#86caff" stroke-width="3" stroke-linecap="round" d="M34 6v3M6 5v5m6-5v5m6-5v5"/>
+      <text x="48" y="13" fill="#a8d9ff" font-size="15" letter-spacing="2.5" font-weight="bold">WINDOWS 11   /   RUST   /   v4.0.0</text>
+      <text y="87" x="-4" font-size="63" font-weight="bold" letter-spacing="-2">Desk<tspan fill="#8acfff">Glimpse</tspan></text>
       <text y="134" font-size="23" fill="#dcecf9">桌面时钟、天气与设备电量</text>
     </g>
     <g font-weight="600">
