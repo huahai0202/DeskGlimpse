@@ -1,0 +1,26 @@
+[package]
+name="deskglimpse"
+version="4.0.0"
+edition="2024"
+
+[[bin]]
+name="DeskGlimpse"
+path="src/main.rs"
+
+[dependencies]
+windows-collections="0.2"
+serde_json="1"
+chrono="0.4"
+base64="0.22"
+winreg="0.55"
+ureq={version="2.12",features=["native-tls"],default-features=false}
+native-tls="0.2"
+flate2="1"
+urlencoding="2"
+tao="0.34"
+windows-numerics="0.2"
+image={version="0.25",default-features=false, features=["jpeg","png","bmp"]}
+windows={version="0.61",features=["Win32_Graphics_Direct2D","Win32_Graphics_Direct2D_Common","Win32_Graphics_DirectWrite","Win32_Graphics_Dxgi_Common","Win32_Graphics_Gdi","Win32_UI_Input_KeyboardAndMouse","Win32_System_WinRT","Win32_UI_WindowsAndMessaging","Win32_System_Threading","Win32_Storage_FileSystem","Win32_System_IO","Devices_Enumeration","Devices_Power","Gaming_Input","System_Power","Foundation_Collections"]}
+[profile.release]
+strip=true
+opt-level="s"

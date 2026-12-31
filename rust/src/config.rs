@@ -1,0 +1,300 @@
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use serde_json::{Value as V, json};
+use winreg::{RegKey, RegValue, enums::*};
+pub type Res<T> = Result<T, &'static str>;
+pub fn key() -> std::io::Result<RegKey> {
+    Ok(RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(r"Software\DeskGlimpse")?
+        .0)
+}
+pub fn binary(name: &str, b: Vec<u8>) -> std::io::Result<()> {
+    key()?.set_raw_value(
+        name,
+        &RegValue {
+            bytes: b,
+            vtype: REG_BINARY,
+        },
+    )
+}
+pub fn defaults() -> V {
+    json!({"City":"宣州","Font":"Segoe UI","Tone":"浅色","Lat":30.94658,"Lon":118.7495,"Motion":true,"Clock":true,"Weather":true,"Audio":true,"Pad":true,"Alerts":true,"Daily":true,"Reverse":false,"SwapDevices":false,"Scale":100,"Gap":36,"RowGap":16,"HeadSeconds":15,"PadSeconds":5,"WeatherMinutes":15,"Threshold":60,"Warnings":true,"PriorityPulse":true,"Cooling":true,"RainChart":true,"CoolingDegrees":5,"ApiHost":null,"ProtectedKey":null})
+}
+pub fn coords(p: &V) -> String {
+    format!(
+        "{:.5},{:.5}",
+        p["Lat"].as_f64().unwrap_or_default(),
+        p["Lon"].as_f64().unwrap_or_default()
+    )
+}
+pub fn valid(p: &V) -> Res<()> {
+    if !["Clock", "Weather", "Audio", "Pad"]
+        .iter()
+        .any(|&k| p[k] == true)
+    {
+        return Err("请至少显示一个桌面模块");
+    }
+    for (k, lo, hi) in [
+        ("Scale", 70, 160),
+        ("Gap", 12, 80),
+        ("RowGap", 8, 40),
+        ("HeadSeconds", 5, 300),
+        ("PadSeconds", 3, 120),
+        ("WeatherMinutes", 5, 30),
+        ("Threshold", 10, 100),
+        ("CoolingDegrees", 1, 20),
+    ] {
+        if !p[k].as_i64().is_some_and(|v| (lo..=hi).contains(&v)) {
+            return Err("设置超出范围，请检查数值");
+        }
+    }
+    let font = p["Font"].as_str().unwrap_or("");
+    if font.trim().is_empty() || font.chars().count() > 100 || font.contains(['/', '\\', ':', '#'])
+    {
+        return Err("请使用本机字体");
+    }
+    if !p["Lat"].as_f64().is_some_and(|x| x.abs() <= 90.)
+        || !p["Lon"].as_f64().is_some_and(|x| x.abs() <= 180.)
+        || !p["City"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 30)
+    {
+        return Err("请选择有效城市");
+    }
+    Ok(())
+}
+pub fn host_ok(s: &str) -> bool {
+    s.len() <= 253
+        && s.strip_suffix(".qweatherapi.com").is_some_and(|sub| {
+            sub.split('.').all(|l| {
+                !l.is_empty()
+                    && l.len() <= 63
+                    && !l.starts_with('-')
+                    && !l.ends_with('-')
+                    && l.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
+        })
+}
+#[repr(C)]
+struct Blob {
+    size: u32,
+    data: *mut u8,
+}
+#[link(name = "crypt32")]
+unsafe extern "system" {
+    fn CryptProtectData(
+        a: &Blob,
+        d: usize,
+        e: *const Blob,
+        r: usize,
+        p: usize,
+        flags: u32,
+        out: &mut Blob,
+    ) -> i32;
+    fn CryptUnprotectData(
+        a: &Blob,
+        d: usize,
+        e: *const Blob,
+        r: usize,
+        p: usize,
+        flags: u32,
+        out: &mut Blob,
+    ) -> i32;
+}
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LocalFree(p: *mut u8) -> usize;
+}
+fn crypt(value: &str, entropy: &str, protect: bool) -> Res<String> {
+    let err = "无法处理当前用户的凭据，请重新输入";
+    let bytes = if protect {
+        value.as_bytes().to_vec()
+    } else {
+        B64.decode(value).map_err(|_| err)?
+    };
+    let blob = |b: &[u8]| Blob {
+        size: b.len() as u32,
+        data: b.as_ptr().cast_mut(),
+    };
+    let e = blob(entropy.as_bytes());
+    let mut out = blob(&[]);
+    unsafe {
+        let f = if protect {
+            CryptProtectData
+        } else {
+            CryptUnprotectData
+        };
+        if f(
+            &blob(&bytes),
+            0,
+            if entropy.is_empty() {
+                std::ptr::null()
+            } else {
+                &e
+            },
+            0,
+            0,
+            1,
+            &mut out,
+        ) == 0
+        {
+            return Err(err);
+        }
+        let data = std::slice::from_raw_parts(out.data, out.size as usize).to_vec();
+        LocalFree(out.data);
+        if protect {
+            Ok(B64.encode(data))
+        } else {
+            String::from_utf8(data).map_err(|_| err)
+        }
+    }
+}
+pub fn secret(p: &V) -> Res<String> {
+    let host = p["ApiHost"]
+        .as_str()
+        .filter(|h| host_ok(h))
+        .ok_or("请先配置和风天气")?;
+    crypt(p["ProtectedKey"].as_str().ok_or("请填写密钥")?, host, false)
+}
+pub fn draft(old: &V, msg: &V, credentials: bool) -> Res<V> {
+    let mut p = old.clone();
+    for (k, v) in defaults().as_object().unwrap() {
+        let n = &msg["options"][k];
+        if !v.is_null() && !n.is_null() && std::mem::discriminant(n) == std::mem::discriminant(v) {
+            p[k] = n.clone()
+        }
+    }
+    valid(&p)?;
+    if credentials {
+        let host = msg["host"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let h = host.trim_start_matches("https://").trim_end_matches('/');
+        let s = msg["key"].as_str().unwrap_or("").trim();
+        if h.is_empty() && s.is_empty() && (msg["forget"] == true || old["ProtectedKey"].is_null())
+        {
+            p["ApiHost"] = V::Null;
+            p["ProtectedKey"] = V::Null
+        } else if !host_ok(h) {
+            return Err("请检查 API Host");
+        } else if !s.is_empty() {
+            if !(8..=256).contains(&s.len())
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b))
+            {
+                return Err("请检查 API Key");
+            }
+            p["ApiHost"] = json!(h);
+            p["ProtectedKey"] = json!(crypt(s, h, true)?)
+        } else if old["ApiHost"] != h || msg["forget"] == true || old["ProtectedKey"].is_null() {
+            return Err("请填写对应的 API Key");
+        }
+    }
+    Ok(p)
+}
+pub fn save(p: &V) -> Res<()> {
+    valid(p)?;
+    let mut stored = p.clone();
+    if let Some(h) = p["ApiHost"].as_str() {
+        stored["ApiHost"] = json!(format!("dpapi:{}", crypt(h, "", true)?));
+    }
+    binary("OptionsV4", serde_json::to_vec(&stored).unwrap()).map_err(|_| "无法保存设置")
+}
+pub fn load() -> V {
+    let hk = RegKey::predef(HKEY_CURRENT_USER);
+    if hk.open_subkey(r"Software\DeskGlimpse").is_err() {
+        if let (Ok(src), Ok(dst)) = (hk.open_subkey(r"Software\HeadsetMeter"), key()) {
+            for n in [
+                "OptionsV4",
+                "OptionsV3",
+                "QWeatherCurrent",
+                "QWeatherRainNotice",
+                "DismissedDrop",
+            ] {
+                if let Ok(v) = src.get_raw_value(n) {
+                    let _ = dst.set_raw_value(n, &v);
+                }
+            }
+        }
+    }
+    let mut p = defaults();
+    if let Some(v) = key()
+        .ok()
+        .and_then(|k| {
+            k.get_raw_value("OptionsV4")
+                .or_else(|_| k.get_raw_value("OptionsV3"))
+                .ok()
+        })
+        .filter(|v| v.bytes.len() <= 65536)
+        .and_then(|v| serde_json::from_slice::<V>(&v.bytes).ok())
+    {
+        for (k, val) in p.as_object_mut().unwrap() {
+            if !v[k].is_null() {
+                *val = v[k].clone()
+            }
+        }
+        if let Some(h) = p["ApiHost"].as_str().and_then(|s| s.strip_prefix("dpapi:")) {
+            p["ApiHost"] = json!(crypt(h, "", false).ok())
+        }
+        if p["CoolingDegrees"] == 0 {
+            for n in [
+                "CoolingDegrees",
+                "Warnings",
+                "PriorityPulse",
+                "Cooling",
+                "RainChart",
+            ] {
+                p[n] = defaults()[n].clone()
+            }
+        }
+    }
+    if valid(&p).is_err() { defaults() } else { p }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn protection() {
+        let h = "demo.qweatherapi.com";
+        let m = crypt("abcdefgh", h, true).unwrap();
+        assert_eq!(crypt(&m, h, false).unwrap(), "abcdefgh");
+        assert!(crypt(&m, "bad", false).is_err());
+        assert!(host_ok(h));
+        assert!(!host_ok("example.com/a.qweatherapi.com"))
+    }
+    #[test]
+    fn draft_isolation() {
+        let p = defaults();
+        let v = draft(
+            &p,
+            &json!({"options":{"Scale":135,"ProtectedKey":"bad","Font":"Segoe UI"}}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(v["Scale"], 135);
+        assert_eq!(p["Scale"], 100);
+        assert!(v["ProtectedKey"].is_null());
+    }
+    #[test]
+    fn hosts() {
+        for h in [
+            "qweatherapi.com",
+            "a.qweatherapi.com.other",
+            "a.qweatherapi.com:444",
+            "invalid@demo.qweatherapi.com",
+            "xyz/abc.qweatherapi.com",
+        ] {
+            assert!(!host_ok(h))
+        }
+    }
+    #[test]
+    fn bounds() {
+        let mut p = defaults();
+        assert!(valid(&p).is_ok());
+        p["Scale"] = json!(161);
+        assert!(valid(&p).is_err())
+    }
+}

@@ -1,3 +1,6 @@
+> **[原生 Rust 版 · 源码与构建说明](rust/README.md)**
+> Windows 11 x64，使用 Win32、Direct2D 和 DirectWrite。支持透明预警详情和 20 帧天气动画。进入 `rust` 目录执行 `cargo build --locked --release` 即可构建。下方下载按钮仍对应已发布的 v3.5.6。
+
 <p align="center">
   <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v3.5.6 · Windows 11 透明桌面组件，显示时间、天气、蓝牙耳机和飞智手柄电量">
 </p>
