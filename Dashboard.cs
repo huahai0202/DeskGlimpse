@@ -85,6 +85,7 @@ internal partial class Widget {
     }
 
     void Palette(){
+        if(settings!=null)settings.SetPreviewTone(darkInk);
         shadow.Fill=Ink(darkInk?"#CEFFFFFF":"#F307101C");
         foreach(var text in new[]{clockText,dateText,city,degrees})
             text.Foreground=Ink(darkInk ? Fore : text==dateText ? "#F5FAFF" : text==city ? "#F2F8FF" : "#FFFFFF");
@@ -114,7 +115,7 @@ internal partial class Widget {
     readonly StackPanel body=new StackPanel();
     RainNotice rain;
     readonly bool persistRain;
-    Window settings;
+    Settings settings;
     void BuildDashboard(){
         devices.Children.Add(audioRow);devices.Children.Add(padRow);
         rows.Children.Add(dayPanel);rows.Children.Add(devices);
@@ -276,7 +277,8 @@ internal partial class Widget {
     }
     Settings CreateSettings(){
         bool wasDark=darkInk;
-        var dialog=new Settings(committed.Copy(),ApplyPreferences,PreviewPreferences);
+        var dialog=new Settings(committed.Copy(),ApplyPreferences,PreviewPreferences,host);
+        dialog.SetPreviewTone(darkInk);
         settings=dialog;
         UpdateWeatherStatus();
         dialog.Closed+=delegate {

@@ -50,12 +50,49 @@ internal partial class Widget {
         warnings.Data=sample;
         RefreshSignalView();
         if(signals.Children.Count!=1||Height<=original)throw new Exception("Missing alert line");
-        var row=(System.Windows.Controls.Grid)((System.Windows.Controls.Border)signals.Children[0]).Child;
-        var click=new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice,0,System.Windows.Input.MouseButton.Left){
-            RoutedEvent=System.Windows.UIElement.MouseLeftButtonUpEvent};
-        row.RaiseEvent(click);
-        if(!click.Handled||details==null||!details.IsVisible)throw new Exception("Alert details");
-        details.Close();
+        Action<int> clickRow=index=>{
+            var row=(Grid)((Border)signals.Children[index]).Child;
+            var click=new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice,0,System.Windows.Input.MouseButton.Left){
+                RoutedEvent=System.Windows.UIElement.MouseLeftButtonUpEvent};
+            row.RaiseEvent(click);
+            if(!click.Handled)throw new Exception("Unhandled alert click");
+        };
+        clickRow(0);
+        if(details==null||!details.IsVisible)throw new Exception("Alert details");
+        clickRow(0);
+        if(details!=null)throw new Exception("Second click should collapse the alert");
+        warnings.Data=new SignalReport{ReadAt=sample.ReadAt,alerts=new[]{sample.alerts[0],
+            new WeatherAlert{id="second"},new WeatherAlert{id="third"},new WeatherAlert{id="fourth"}}};
+        RefreshSignalView();
+        clickRow(0);
+        var opened=details;
+        clickRow(1);
+        if(details==null||details!=opened||details.SelectedId!="second")throw new Exception("Switch alert");
+        clickRow(3);
+        if(details==null||details.SelectedId!=null)throw new Exception("Show all alerts");
+        clickRow(3);
+        if(details!=null)throw new Exception("Collapse all alerts");
+        warnings.Data=sample;
+        RefreshSignalView();
+        clickRow(0);
+        details.UpdateLayout();
+        double compact=details.ActualHeight;
+        if(compact<=0||compact>=details.MaxHeight)throw new Exception("Short alert should fit its content");
+        var longAlert=new WeatherAlert{id="long",description=new string('雨',3000)};
+        details.Update("测试",new[]{longAlert,sample.alerts[0]},sample,true);
+        details.UpdateLayout();
+        var layout=(DockPanel)((Border)details.Content).Child;
+        var viewer=layout.Children.OfType<ScrollViewer>().Single();
+        if(details.ActualHeight>details.MaxHeight+1||viewer.ScrollableHeight<=0)
+            throw new Exception("Long alerts must scroll within the work area");
+        viewer.ScrollToEnd();
+        viewer.UpdateLayout();
+        if(viewer.VerticalOffset<=0)throw new Exception("Cannot scroll alert details");
+        RefreshSignalView();
+        details.UpdateLayout();
+        if(Math.Abs(details.ActualHeight-compact)>1)throw new Exception("Alert should shrink after refresh");
+        layout.Children.OfType<DockPanel>().Single().Children.OfType<Button>().Single()
+            .RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
         if(details!=null)throw new Exception("Details not released");
         var alternate=options.Copy();
         alternate.Warnings=false;

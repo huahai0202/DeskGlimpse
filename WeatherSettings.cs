@@ -5,8 +5,8 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 
 internal sealed partial class Settings {
-    readonly TextBox apiHost = new TextBox { MaxLength=262, Height=30 };
-    readonly PasswordBox apiKey = new PasswordBox { MaxLength=256, Height=30,
+    readonly TextBox apiHost = new TextBox { MaxLength=262, Height=32 };
+    readonly PasswordBox apiKey = new PasswordBox { MaxLength=256, Height=32,
         VerticalContentAlignment=VerticalAlignment.Center, Padding=new Thickness(7,0,7,0) };
     string savedHost, savedKey;
     bool forgetKey;
@@ -31,12 +31,12 @@ internal sealed partial class Settings {
     }
 
     void Credentials() {
-        Section("和风天气");
+        Section("和风天气","\uE72E");
         savedHost = p.ApiHost; savedKey = p.ProtectedKey;
         apiHost.Text = savedHost ?? "";
         apiHost.ToolTip = "控制台 → 设置 → API Host";
         apiKey.ToolTip = "控制台 → 项目管理 → 添加凭据 → API KEY";
-        apiKey.BorderBrush = Ink("#CECECE");
+        apiKey.BorderBrush = Ink("#E3E2DE");
         apiKey.BorderThickness = new Thickness(0);
         foreach (var field in new Control[]{apiHost,apiKey}) {
             var caption = Txt(field == apiHost ? "API Host" : "API Key");
@@ -45,11 +45,12 @@ internal sealed partial class Settings {
             AutomationProperties.SetName(field,caption.Text);
             line.Children.Add(caption);
             if (field == apiKey) {
-                var box=new Border{CornerRadius=new CornerRadius(4),BorderBrush=Ink("#CECECE"),
-                    BorderThickness=new Thickness(1),Child=apiKey,Height=30};
+                var box=new Border{CornerRadius=new CornerRadius(8),BorderBrush=Ink("#E3E2DE"),
+                    BorderThickness=new Thickness(1),Child=apiKey,Height=32};
                 apiKey.Height=28;
-                apiKey.GotKeyboardFocus+=delegate{box.BorderBrush=Ink(Blue);};
-                apiKey.LostKeyboardFocus+=delegate{box.BorderBrush=Ink("#CECECE");};
+                apiKey.Margin=new Thickness(4,0,4,0);
+                apiKey.GotKeyboardFocus+=delegate{box.BorderBrush=Ink(Primary);};
+                apiKey.LostKeyboardFocus+=delegate{box.BorderBrush=Ink("#E3E2DE");};
                 line.Children.Add(box);
             } else line.Children.Add(field);
             group.Children.Add(line);
@@ -92,7 +93,7 @@ internal sealed partial class Settings {
                 status.Text="连接成功    "+draft.City+" · "+sample.Description+"  "+sample.Degrees+"°C    "+
                     sample.Observed.ToOffset(TimeSpan.FromHours(8)).ToString("HH:mm")+" 实况";
                 if(!String.IsNullOrEmpty(sample.Attribution))status.Text+="\n"+sample.Attribution;
-                status.Foreground=Ink("#08754A");
+                status.Foreground=Ink("#B34816");
             } catch(Exception ex) {
                 if(edit!=credentialsVersion || finished)return;
                 status.Text=ex is ArgumentException || ex is WeatherError ? ex.Message : "未能取得实况，请检查网络或稍后重试。";

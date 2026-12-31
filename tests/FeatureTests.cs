@@ -41,7 +41,7 @@ class FeatureTests {
         scale.Text="13";Pump(120);
         Check(Math.Abs(w.Width-width)<1,"Partial input does not resize");
         scale.Text="135";
-        Find<ComboBox>(tabs).First().SelectedItem="浅色";
+        Find<RadioButton>(tabs).Single(b=>Object.Equals(b.Content,"浅色")).IsChecked=true;
         Pump(170);
         Check(w.Width>width+30&&!Field<bool>(w,"darkInk"),"Live scale and tone");
         Check(original.Scale==115&&original.Tone=="深色","Draft isolation");

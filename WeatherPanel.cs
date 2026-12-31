@@ -27,18 +27,24 @@ internal partial class Widget {
         if(persistRain)try{dismissedDrop=Registry.GetValue(Preferences.RegistryPath,"DismissedDrop",null) as string;}
             catch(Exception){ /* Continue with session-only dismissal. */ }
     }
-    void ShowAlert(string id){
+    void ToggleAlert(string id){
         if(closing||!options.Weather||!IsVisible||warnings.Data==null)return;
+        if(details!=null&&details.SelectedId==id){
+            details.Close();
+            return;
+        }
         if(details==null){
             details=new AlertDetails{Owner=this};
-            details.Closed+=delegate{details=null;};
+            details.Closed+=delegate{
+                details=null;
+                // Expiry can close the window inside RefreshSignalView.
+                if(!closing)Dispatcher.BeginInvoke(new Action(RefreshSignalView));
+            };
         }
         details.SelectAlert(id);
         RefreshSignalView();
         if(details==null)return;
-        var area=SystemParameters.WorkArea;
-        details.Left=Math.Max(area.Left,Left+Width-details.Width);
-        details.Top=Math.Min(Top+Height+6,area.Bottom-details.Height-8);
+        details.PlaceBelow(this);
         details.Show();
         details.Activate();
     }
@@ -86,7 +92,7 @@ internal partial class Widget {
         bool stale=warnings.Failed||warnings.Data!=null&&now-warnings.Data.ReadAt>TimeSpan.FromMinutes(12);
         if(details!=null){
             if(alerts.Length==0)details.Close();
-            else details.Update(options.City,alerts,warnings.Data,stale);
+            else details.Update(options.City,alerts,warnings.Data,stale,darkInk);
         }
         var series=options.Weather&&options.RainChart&&value!=null&&value.Fresh(now)?value.Intensity(cn):null;
         if(series!=null&&series.Peak<=0)series=null;
@@ -94,7 +100,8 @@ internal partial class Widget {
         bool narrow=!options.Audio&&!options.Pad;
         bool pulse=Animate&&options.PriorityPulse;
         var signature=String.Join("|",new[]{darkInk.ToString(),narrow.ToString(),pulse.ToString(),stale.ToString(),
-            options.Font,drop,day,String.Join(",",alerts.Select(a=>a.id+a.Title+a.Byline))});
+            options.Font,drop,day,details==null?"closed":"open:"+details.SelectedId,
+            String.Join(",",alerts.Select(a=>a.id+a.Title+a.Byline))});
         // The other bars or time axis can change even if the maximum stays the same.
         if(signalLayout==signature&&(series==null?displayedRain==null:series.Matches(displayedRain)))return;
         displayedRain=series;
@@ -108,9 +115,11 @@ internal partial class Widget {
                 Fill=Ink(tone),Width=16,Height=16,VerticalAlignment=VerticalAlignment.Center};
             if(a.Rank>=3&&pulse)Pulse(icon);
             string id=a.id;
-            AddSignal(icon,a.Title,tone,stale?"上次获取 · "+a.Byline:a.Byline,narrow,false,()=>ShowAlert(id));
+            AddSignal(icon,a.Title,tone,stale?"上次获取 · "+a.Byline:a.Byline,narrow,false,
+                ()=>ToggleAlert(id),details!=null&&details.SelectedId==id);
         }
-        if(alerts.Length>3)AddSignal(null,"另有 "+(alerts.Length-3)+" 条预警",Fore,"",narrow,false,()=>ShowAlert(null));
+        if(alerts.Length>3)AddSignal(null,"另有 "+(alerts.Length-3)+" 条预警",Fore,"",narrow,false,
+            ()=>ToggleAlert(null),details!=null&&details.SelectedId==null);
         if(series!=null)AddRainChart(series,narrow);
         if(drop!=null)AddSignal(null,drop,darkInk?"#055577":"#A4E4FF","",narrow,true,delegate{
             dismissedDrop=day;
@@ -161,7 +170,7 @@ internal partial class Widget {
             Margin=new Thickness(0,4,0,0)});
     }
 
-    void AddSignal(UIElement icon,string title,string tone,string meta,bool narrow,bool dismiss,Action click){
+    void AddSignal(UIElement icon,string title,string tone,string meta,bool narrow,bool dismiss,Action click,bool expanded=false){
         var row=new Grid{MinHeight=30,Background=Ink("#01000000"),Cursor=Cursors.Hand};
         Columns(row,icon==null?1:24,0,17);
         if(icon!=null)Cell(row,icon,0);
@@ -181,7 +190,8 @@ internal partial class Widget {
         }
         Cell(row,group,1);
         Cell(row,new Path{Stroke=Ink(Muted),StrokeThickness=1.5,Width=12,Height=12,VerticalAlignment=VerticalAlignment.Center,
-            Data=Geometry.Parse(dismiss?"M 2,2 L 10,10 M 10,2 L 2,10":"M 1,4 L 6,9 11,4")},2);
+            Data=Geometry.Parse(dismiss?"M 2,2 L 10,10 M 10,2 L 2,10":expanded?"M 1,9 L 6,4 11,9":"M 1,4 L 6,9 11,4")},2);
+        if(!dismiss)row.MouseLeftButtonDown+=delegate(object sender,MouseButtonEventArgs e){e.Handled=true;};
         row.MouseLeftButtonUp+=delegate(object sender,MouseButtonEventArgs e){e.Handled=true;click();};
         signals.Children.Add(new Border{BorderThickness=new Thickness(0,1,0,0),BorderBrush=Ink(darkInk?"#52334B58":"#48FFFFFF"),
             Margin=new Thickness(0,4,0,0),Child=row});
