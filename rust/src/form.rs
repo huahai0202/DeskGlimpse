@@ -35,7 +35,7 @@ impl Edit {
                     (ES_AUTOHSCROLL
                         | match k {
                             "key" => ES_PASSWORD,
-                            "host" | "query" => 0,
+                            "host" | "query" | "AudioName" | "PadName" => 0,
                             _ => ES_NUMBER,
                         }) as u32,
                 );
@@ -78,6 +78,7 @@ impl Edit {
                     "key" => 256,
                     "host" => 262,
                     "query" => 72,
+                    "AudioName" | "PadName" => 20,
                     _ => 4,
                 })),
                 None,
@@ -109,7 +110,9 @@ pub struct Form {
     pub max: f32,
     pub note: String,
     pub edit: Option<Edit>,
-    draft: V,
+    pub draft: V,
+    pub screens: Vec<desktop::Screen>,
+    transition: Option<(std::time::Instant, String, usize)>,
     host: String,
     key: String,
     query: String,
@@ -130,6 +133,7 @@ impl Form {
         draft["ProtectedKey"] = V::Null;
         Self {
             draft,
+            screens: desktop::screens(),
             host: s(&p["ApiHost"]).into(),
             has: !p["ProtectedKey"].is_null(),
             fonts: desktop::fonts().into_iter().collect(),
@@ -141,6 +145,7 @@ impl Form {
             "host" => self.host.clone(),
             "key" => self.key.clone(),
             "query" => self.query.clone(),
+            "AudioName" | "PadName" => s(&self.draft[k]).to_owned(),
             _ => self.draft[k].to_string(),
         };
         self.edit = Edit::open(win, b, k, &val)
@@ -152,6 +157,7 @@ impl Form {
         let v = String::from_utf16_lossy(&buf[..len as usize]);
         match e.1.as_str() {
             "host" => self.host = v,
+            k @ ("AudioName" | "PadName") => self.draft[k] = json!(v.trim()),
             "key" => self.key = v,
             "query" => {
                 if v != self.query {
@@ -255,13 +261,53 @@ impl Form {
                 ((self.offset as f32 + dy / 24.).round() as usize).min(len.saturating_sub(6))
         }
     }
+    fn progress(&self) -> f32 {
+        if self.draft["Motion"] != true {
+            return 1.;
+        }
+        let Some((t, _, _)) = self.transition.as_ref() else {
+            return 1.;
+        };
+        1. - (1. - (t.elapsed().as_secs_f32() / 0.18).min(1.)).powi(3)
+    }
+    pub fn animating(&self) -> bool {
+        self.transition.is_some()
+    }
     pub fn action<'a>(&mut self, cmd: &'a str) -> &'a str {
         let (op, k) = cmd.split_once(':').unwrap_or((cmd, ""));
         let i = k.parse::<usize>().unwrap_or_default();
         if !matches!(op, "preview" | "") {
             self.note.clear();
         }
+        if matches!(op, "tab" | "toggle") {
+            self.transition = Some((std::time::Instant::now(), cmd.into(), self.tab))
+        }
         match op {
+            "monitor" => {
+                let len = self.screens.len();
+                if len < 2 {
+                    return "";
+                }
+                let current = self
+                    .screens
+                    .iter()
+                    .position(|m| self.draft["Screen"] == m.id.as_str())
+                    .unwrap_or(0);
+                let index = (current + if k == "next" { 1 } else { len - 1 }) % len;
+                self.draft["Screen"] = json!(self.screens[index].id);
+                if self.draft["Anchor"] == "自由" {
+                    self.draft["Anchor"] = json!("右上")
+                }
+            }
+            "anchor" => {
+                self.draft["Anchor"] = json!(k);
+            }
+            "home" => {
+                self.draft["Screen"] = json!("");
+                self.draft["Anchor"] = json!("右上");
+                self.draft["OffsetX"] = json!(0);
+                self.draft["OffsetY"] = json!(0);
+            }
             "tab" => {
                 self.tab = i;
                 self.pos = 0.;
@@ -405,10 +451,24 @@ impl Form {
                 }
                 _ if is_bool => {
                     let on = self.draft[key] == true;
+                    let amount = if self
+                        .transition
+                        .as_ref()
+                        .is_some_and(|(_, id, _)| id.strip_prefix("toggle:") == Some(key))
+                    {
+                        self.progress()
+                    } else {
+                        1.
+                    };
                     let b = [end - 38., yy + 6., 38., 22.];
                     c.boxed(b, 11., if on { ACC } else { 0x29000000 }, LINE);
                     c.fill(
-                        [b[0] + if on { 19. } else { 3. }, yy + 9., 16., 16.],
+                        [
+                            b[0] + 3. + 16. * if on { amount } else { 1. - amount },
+                            yy + 9.,
+                            16.,
+                            16.,
+                        ],
                         8.,
                         if on { INK } else { MUTED },
                     );
@@ -445,21 +505,31 @@ impl Form {
     pub fn draw(&mut self, c: &mut Canvas, d: &V, frame: usize) {
         let w = c.w;
         let h = c.h;
-        let x = 22.;
-        let width = w - 44.;
+        let width = (w - 44.).min(960.);
+        let x = (w - width) / 2.;
         c.boxed([1., 1., w - 2., h - 2.], 19., 0xd117202d, 0x52ffffff);
         header(c, "DeskGlimpse    /    设置", true, false);
-        for (i, label) in ["外观", "模块", "天气"].iter().enumerate() {
+        if self.progress() >= 1. {
+            self.transition = None
+        }
+        let mut pos = self.tab as f32;
+        if let Some((_, key, old)) = &self.transition {
+            if key.starts_with("tab:") {
+                pos = *old as f32 + (pos - *old as f32) * self.progress();
+            }
+        }
+        c.fill([x + 97. * pos, 57., 90., 35.], 10., 0x26a8d9ff);
+        for (i, label) in ["外观", "模块", "天气", "通用"].iter().enumerate() {
             let a = x + i as f32 * 97.;
             let selected = i == self.tab;
             let b = [a, 57., 90., 35.];
             let col = if selected { ACC } else { MUTED };
-            if selected || inside(b, c.mouse) {
+            if !selected && inside(b, c.mouse) {
                 c.fill(b, 10., if selected { 0x26a8d9ff } else { 0x14ffffff })
             }
             c.icon(
                 [a + 12., 67., 20., 15.],
-                ['\u{e790}', '\u{eca5}', '\u{e753}'][i],
+                ['\u{e790}', '\u{eca5}', '\u{e753}', '\u{e713}'][i],
                 col,
             );
             c.text([a + 40., 57., 47., 35.], label, 14., col, true, -1);
@@ -471,9 +541,10 @@ impl Form {
         let mut y = top - self.pos;
         if self.tab < 2 {
             let (a, b, scale) = dimensions(d);
-            let zoom = scale.min((width - 55.) / a).min(158. / b);
+            let preview_h = if self.tab == 1 { 146. } else { 180. };
+            let zoom = scale.min((width - 55.) / a).min((preview_h - 22.) / b);
             c.boxed(
-                [x, y, width, 180.],
+                [x, y, width, preview_h],
                 15.,
                 if d["dark"] == true {
                     0xc5e1eaf3
@@ -482,7 +553,11 @@ impl Form {
                 },
                 LINE,
             );
-            c.tr = [(w - a * zoom) / 2., y + 90. - b * zoom / 2., zoom];
+            c.tr = [
+                (w - a * zoom) / 2.,
+                y + preview_h / 2. - b * zoom / 2.,
+                zoom,
+            ];
             let mark = c.hits.len();
             widget(c, d, frame, true);
             c.tr = [0., 0., 1.];
@@ -490,14 +565,42 @@ impl Form {
             c.shadow = 0;
             c.hits.truncate(mark);
             c.text(
-                [w - 100., y + 7., 62., 16.],
+                [x + width - 78., y + 7., 62., 16.],
                 &format!("{}%", self.draft["Scale"]),
                 11.,
                 if d["dark"] == true { INK } else { MUTED },
                 false,
                 1,
             );
-            y += 194.;
+            y += preview_h + 14.;
+            if self.tab == 1 {
+                let stack = width < 540.;
+                let cell = if stack { width } else { (width - 14.) / 2. };
+                for (idx, (key, label)) in [("AudioName", "耳机名称"), ("PadName", "手柄名称")]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let xx = if stack {
+                        x
+                    } else {
+                        x + idx as f32 * (cell + 14.)
+                    };
+                    let yy = if stack { y + idx as f32 * 44. } else { y };
+                    c.text([xx + 4., yy, 73., 34.], label, 13., WHITE, false, -1);
+                    let value = s(&self.draft[key]).to_owned();
+                    self.field(
+                        c,
+                        [xx + 79., yy, cell - 79., 34.],
+                        key,
+                        if value.is_empty() {
+                            "默认名称（留空恢复）"
+                        } else {
+                            &value
+                        },
+                    );
+                }
+                y += if stack { 92. } else { 48. };
+            }
             let split = w >= 735.;
             let cw = if split { (width - 14.) / 2. } else { width };
             let (a, b) = if split {
@@ -557,16 +660,111 @@ impl Form {
                     a,
                     b,
                     cw,
-                    "设备刷新间隔",
+                    "设备与媒体",
                     '\u{e72c}',
-                    &[("HeadSeconds", "蓝牙耳机"), ("PadSeconds", "手柄")],
-                    if split { 245. } else { 150. },
+                    &[
+                        ("HeadSeconds", "蓝牙耳机刷新间隔"),
+                        ("PadSeconds", "手柄刷新间隔"),
+                        ("Media", "显示正在播放的音乐"),
+                    ],
+                    if split { 245. } else { 196. },
                 )
             }
-            y = b + if self.tab == 1 && !split { 150. } else { 245. };
-        } else {
+            y = b + if self.tab == 1 && !split { 196. } else { 245. };
+        } else if self.tab == 3 {
             let l = x + 17.;
             let r = w - l;
+            let ww = r - l;
+            self.card(c, x, y, width, "显示器与位置", '\u{e7f4}', &[], 173.);
+            button(c, [r - 88., y + 10., 88., 27.], "home", "恢复默认", false);
+            let monitor = desktop::screen(&self.screens, &self.draft);
+            let number = self
+                .screens
+                .iter()
+                .position(|m| m.id == monitor.id)
+                .unwrap_or(0)
+                + 1;
+            let label = format!(
+                "{} {}   ·   {} × {}",
+                if monitor.primary {
+                    "主显示器"
+                } else {
+                    "显示器"
+                },
+                number,
+                monitor.bounds.right - monitor.bounds.left,
+                monitor.bounds.bottom - monitor.bounds.top
+            );
+            let has = self.screens.len() > 1;
+            c.text([l, y + 49., ww - 90., 34.], &label, 14., WHITE, true, -1);
+            if has {
+                button(c, [r - 77., y + 49., 34., 32.], "monitor:prev", "‹", false);
+                button(c, [r - 36., y + 49., 34., 32.], "monitor:next", "›", false);
+            } else {
+                c.text([r - 90., y + 49., 90., 34.], "单屏", 12., MUTED, false, 1)
+            }
+            let bw = (ww - 24.) / 4.;
+            for (idx, anchor) in ["左上", "右上", "左下", "右下"].into_iter().enumerate() {
+                button(
+                    c,
+                    [l + idx as f32 * (bw + 8.), y + 94., bw, 34.],
+                    &format!("anchor:{anchor}"),
+                    anchor,
+                    self.draft["Anchor"] == anchor,
+                )
+            }
+            let note = if self.draft["Screen"] != "" && self.draft["Screen"] != monitor.id.as_str()
+            {
+                "目标屏幕已断开，暂时使用主显示器".into()
+            } else if self.draft["LockPosition"] == true {
+                "位置已锁定，关闭锁定即可拖动".into()
+            } else if self.draft["Anchor"] == "自由" {
+                format!(
+                    "自由位置   X {}   Y {}    ·    可拖动组件微调",
+                    self.draft["OffsetX"], self.draft["OffsetY"]
+                )
+            } else {
+                "拖动桌面组件可自由定位，也可拖到另一台显示器".into()
+            };
+            c.text([l, y + 132., ww, 31.], &note, 12., MUTED, false, -1);
+            y += 185.;
+            self.card(
+                c,
+                x,
+                y,
+                width,
+                "交互与性能",
+                '\u{e9d9}',
+                &[
+                    ("LockPosition", "锁定桌面位置"),
+                    ("Snap", "靠近屏幕边缘时吸附"),
+                    ("Eco", "节能模式 · 动画限制为 5 FPS"),
+                    ("ShowMode", "显示手柄模式与连接方式"),
+                ],
+                239.,
+            );
+            y += 244.;
+            let pad = &d["pad"];
+            let info = [s(&pad["mode"]), s(&pad["link"]), s(&pad["status"])]
+                .into_iter()
+                .filter(|a| !a.is_empty())
+                .collect::<Vec<_>>()
+                .join("  ·  ");
+            c.icon([l, y + 6., 18., 16.], '\u{e7fc}', ACC);
+            c.text(
+                [l + 28., y, ww - 28., 28.],
+                &format!("{}     {info}", device_name(&self.draft, pad, true)),
+                12.,
+                ACC,
+                false,
+                -1,
+            );
+            y += 28.;
+        } else {
+            let columns = width >= 842.;
+            let width = if columns { (width - 14.) / 2. } else { width };
+            let l = x + 17.;
+            let r = x + width - 17.;
             let ww = r - l;
             if self.draft["Weather"] != true {
                 c.text(
@@ -579,6 +777,7 @@ impl Form {
                 );
                 y += 35.
             }
+            let first_row = y;
             self.card(c, x, y, width, "和风天气", '\u{e753}', &[], 244.);
             for (k, label, dy, val) in [
                 ("host", "API Host", 44., self.host.clone()),
@@ -664,7 +863,14 @@ impl Form {
                 false,
                 -1,
             );
-            y += 178.;
+            let x = if columns {
+                y = first_row;
+                x + width + 14.
+            } else {
+                y += 178.;
+                x
+            };
+            let l = x + 17.;
             self.card(
                 c,
                 x,
@@ -722,17 +928,30 @@ impl Form {
         c.pop();
         self.max = (y + self.pos - top - view + 6.).max(0.);
         scroll(c, top, view, self.pos, self.max);
-        c.fill([x, h - 62., width, 1.], 0., LINE);
+        let footer = h.min(y + 92.);
+        c.fill([x, footer - 62., width, 1.], 0., LINE);
         c.text(
-            [x, h - 58., width - 196., 51.],
+            [x, footer - 58., width - 196., 51.],
             &self.note,
             12.,
             ACC,
             false,
             -1,
         );
-        button(c, [w - 208., h - 49., 88., 36.], "close", "取消", false);
-        button(c, [w - 110., h - 49., 88., 36.], "save", "保存", true);
+        button(
+            c,
+            [x + width - 186., footer - 49., 88., 36.],
+            "close",
+            "取消",
+            false,
+        );
+        button(
+            c,
+            [x + width - 88., footer - 49., 88., 36.],
+            "save",
+            "保存",
+            true,
+        );
         if !self.popup.is_empty() {
             let items = if self.popup == "fonts" {
                 &self.fonts

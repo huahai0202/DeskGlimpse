@@ -10,7 +10,7 @@ struct Point {
     y: i32,
 }
 #[repr(C)]
-#[derive(Default, Copy, Clone)]
+#[derive(Default, Copy, Clone, Debug, PartialEq)]
 pub struct Rect {
     pub left: i32,
     pub top: i32,
@@ -68,7 +68,7 @@ pub fn menu(w: &Window) -> u32 {
         AppendMenuW(m, 0, 1, wide("设置").as_ptr());
         AppendMenuW(m, 0, 2, wide("退出").as_ptr());
         SetForegroundWindow(w.hwnd());
-        let item = TrackPopupMenu(m, 0x182, p.x, p.y, 0, w.hwnd(), 0);
+        let item = TrackPopupMenu(m, 0x4182, p.x, p.y, 0, w.hwnd(), 0);
         DestroyMenu(m);
         item
     }
@@ -94,26 +94,211 @@ fn shell() -> H {
         s
     }
 }
-pub fn position(w: &Window, width: f64, height: f64, under: Option<&Window>) {
-    let dpi = w.scale_factor();
-    let a = area();
+
+use serde_json::{Value as V, json};
+#[derive(Clone, Debug, PartialEq)]
+pub struct Screen {
+    pub id: String,
+    pub work: Rect,
+    pub bounds: Rect,
+    pub primary: bool,
+}
+#[repr(C)]
+#[derive(Default)]
+struct MonitorInfo {
+    size: u32,
+    bounds: Rect,
+    work: Rect,
+    flags: u32,
+    device: [u16; 32],
+}
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn EnumDisplayMonitors(
+        dc: H,
+        clip: usize,
+        cb: unsafe extern "system" fn(H, H, *mut Rect, isize) -> i32,
+        data: isize,
+    ) -> i32;
+    fn GetMonitorInfoW(m: H, info: *mut MonitorInfo) -> i32;
+    fn GetAsyncKeyState(v: i32) -> i16;
+}
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetSystemPowerStatus(p: *mut [u32; 3]) -> i32;
+}
+pub fn on_battery() -> bool {
+    let mut data = [0u32; 3];
+    unsafe { GetSystemPowerStatus(&mut data) != 0 && (data[0] & 255 == 0 || data[0] >> 24 == 1) }
+}
+unsafe extern "system" fn collect(m: H, _: H, _: *mut Rect, param: isize) -> i32 {
+    let mut info = MonitorInfo {
+        size: size_of::<MonitorInfo>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetMonitorInfoW(m, &mut info) } != 0 {
+        let screens = unsafe { &mut *(param as *mut Vec<Screen>) };
+        screens.push(Screen {
+            id: String::from_utf16_lossy(info.device.split(|&c| c == 0).next().unwrap_or_default()),
+            work: info.work,
+            bounds: info.bounds,
+            primary: info.flags & 1 != 0,
+        })
+    }
+    1
+}
+pub fn screens() -> Vec<Screen> {
+    let mut result: Vec<Screen> = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(0, 0, collect, &mut result as *mut _ as isize);
+    }
+    if result.is_empty() {
+        let a = area();
+        result.push(Screen {
+            id: String::new(),
+            work: a,
+            bounds: a,
+            primary: true,
+        })
+    }
+    result.sort_by_key(|d| (!d.primary, d.bounds.left, d.bounds.top));
+    result
+}
+pub fn screen<'a>(all: &'a [Screen], o: &V) -> &'a Screen {
+    all.iter()
+        .find(|m| o["Screen"] == m.id.as_str())
+        .unwrap_or(&all[0])
+}
+pub fn rect(w: &Window) -> Rect {
     let mut r = Rect::default();
+    unsafe {
+        GetWindowRect(w.hwnd(), &mut r);
+    }
+    r
+}
+pub fn pointer() -> Option<(i32, i32)> {
+    let mut p = Point::default();
+    unsafe { (GetCursorPos(&mut p) != 0).then_some((p.x, p.y)) }
+}
+pub fn held() -> bool {
+    unsafe { GetAsyncKeyState(1) < 0 }
+}
+fn clamp_xy(a: Rect, w: i32, h: i32, x: i32, y: i32) -> (i32, i32) {
+    (
+        x.clamp(a.left, (a.right - w).max(a.left)),
+        y.clamp(a.top, (a.bottom - h).max(a.top)),
+    )
+}
+pub fn drag(w: &Window, pt: (i32, i32), grip: (i32, i32), screens: &[Screen], o: &mut V) {
+    let Some(m) = screens.iter().find(|m| {
+        let a = m.bounds;
+        pt.0 >= a.left && pt.0 < a.right && pt.1 >= a.top && pt.1 < a.bottom
+    }) else {
+        return;
+    };
+    let r = rect(w);
+    let dpi = w.scale_factor();
+    let a = m.work;
+    let (sw, sh) = (r.right - r.left, r.bottom - r.top);
+    let (mut x, mut y) = clamp_xy(a, sw, sh, pt.0 - grip.0, pt.1 - grip.1);
+    if o["Snap"] == true {
+        let n = (14. * dpi) as i32;
+        if x - a.left < n {
+            x = a.left
+        } else if a.right - x - sw < n {
+            x = a.right - sw
+        }
+        if y - a.top < n {
+            y = a.top
+        } else if a.bottom - y - sh < n {
+            y = a.bottom - sh
+        }
+    }
+    o["Screen"] = json!(m.id);
+    o["Anchor"] = json!("自由");
+    o["OffsetX"] = json!(((x - a.left).max(0) as f64 / dpi).round() as i64);
+    o["OffsetY"] = json!(((y - a.top).max(0) as f64 / dpi).round() as i64);
+    unsafe {
+        SetWindowPos(w.hwnd(), 0, x, y, 0, 0, 0x15);
+    }
+}
+fn origin(a: Rect, sw: i32, sh: i32, dpi: f64, o: &V, missing: bool) -> (i32, i32) {
+    let anchor = if missing {
+        "右上"
+    } else {
+        o["Anchor"].as_str().unwrap_or("右上")
+    };
+    let (x, y) = if anchor == "自由" {
+        (
+            a.left + (o["OffsetX"].as_f64().unwrap_or(0.) * dpi).round() as i32,
+            a.top + (o["OffsetY"].as_f64().unwrap_or(0.) * dpi).round() as i32,
+        )
+    } else {
+        (
+            if anchor.starts_with('左') {
+                a.left + (11. * dpi) as i32
+            } else {
+                a.right - sw - (11. * dpi) as i32
+            },
+            if anchor.ends_with('下') {
+                a.bottom - sh - (7. * dpi) as i32
+            } else {
+                a.top + (7. * dpi) as i32
+            },
+        )
+    };
+    clamp_xy(a, sw, sh, x, y)
+}
+pub fn position(w: &Window, width: f64, height: f64, under: Option<&Window>, m: &Screen, o: &V) {
+    let dpi = w.scale_factor();
+    let a = m.work;
     let sw = ((width * dpi).ceil() as i32).clamp(1, (a.right - a.left).max(1));
     let sh = ((height * dpi).ceil() as i32).clamp(1, (a.bottom - a.top).max(1));
-    let mut x = a.right - sw - (11. * dpi) as i32;
-    let mut y = a.top + (7. * dpi) as i32;
-    unsafe {
-        if let Some(parent) = under {
-            GetWindowRect(parent.hwnd(), &mut r);
-            x = r.right - sw - (8. * dpi) as i32;
-            y = r.bottom + (6. * dpi) as i32
+    let missing = o["Screen"] != "" && o["Screen"] != m.id.as_str();
+    let (x, y) = if let Some(parent) = under {
+        let r = rect(parent);
+        let gap = (6. * dpi) as i32;
+        let x = if r.left + r.right < a.left + a.right {
+            r.left
+        } else {
+            r.right - sw
+        };
+        let below = r.bottom + gap;
+        if below + sh <= a.bottom {
+            clamp_xy(a, sw, sh, x, below)
+        } else if r.top - gap - sh >= a.top {
+            clamp_xy(a, sw, sh, x, r.top - gap - sh)
+        } else if r.left - a.left >= sw + gap {
+            clamp_xy(a, sw, sh, r.left - sw - gap, r.top)
+        } else {
+            clamp_xy(a, sw, sh, r.right + gap, r.top)
         }
-        x = x.max(a.left);
-        y = y.min(a.bottom - sh - 4).max(a.top);
-        GetWindowRect(w.hwnd(), &mut r);
-        if r.left != x || r.top != y || r.right - r.left != sw || r.bottom - r.top != sh {
+    } else {
+        origin(a, sw, sh, dpi, o, missing)
+    };
+    let r = rect(w);
+    if r.left != x || r.top != y || r.right - r.left != sw || r.bottom - r.top != sh {
+        unsafe {
             SetWindowPos(w.hwnd(), 0, x, y, sw, sh, 0x14);
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn negative_screen_and_unplug() {
+        let a = Rect {
+            left: -1920,
+            top: -300,
+            right: 0,
+            bottom: 740,
+        };
+        let mut o = json!({"Anchor":"左下"});
+        assert_eq!(origin(a, 400, 200, 1., &o, false), (-1909, 533));
+        o = json!({"Anchor":"自由","OffsetX":1800,"OffsetY":1000});
+        assert_eq!(origin(a, 400, 200, 1.25, &o, false), (-400, 540));
+        assert_eq!(origin(a, 400, 200, 1., &o, true), (-411, -293));
     }
 }
 pub fn sync(w: &Window) -> bool {
@@ -143,7 +328,7 @@ pub fn sync(w: &Window) -> bool {
             })
     }
 }
-pub fn light(width: f64, height: f64) -> bool {
+pub fn light(bounds: Rect, location: Rect) -> bool {
     let Ok(path) = std::env::var("APPDATA") else {
         return false;
     };
@@ -161,7 +346,14 @@ pub fn light(width: f64, height: f64) -> bool {
         return false;
     };
     let b = img.thumbnail(360, 360).to_rgb8();
-    let (sw, sh) = unsafe { (GetSystemMetrics(0) as f64, GetSystemMetrics(1) as f64) };
+    let (sw, sh) = (
+        (bounds.right - bounds.left) as f64,
+        (bounds.bottom - bounds.top) as f64,
+    );
+    let (width, height) = (
+        (location.right - location.left) as f64,
+        (location.bottom - location.top) as f64,
+    );
     let ratio = sw / sh * b.height() as f64 / b.width() as f64;
     let style = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(r"Control Panel\Desktop")
@@ -176,8 +368,14 @@ pub fn light(width: f64, height: f64) -> bool {
     let mut sum = 0.;
     for i in 0..16 {
         for j in 0..10 {
-            let x = 0.5 + sx * (0.5 - (width * (i as f64 + 0.5) / 16. + 11.) / sw);
-            let y = 0.5 + sy * ((height * (j as f64 + 0.5) / 10. + 7.) / sh - 0.5);
+            let x = 0.5
+                + sx * (((location.left - bounds.left) as f64 + width * (i as f64 + 0.5) / 16.)
+                    / sw
+                    - 0.5);
+            let y = 0.5
+                + sy * ((height * (j as f64 + 0.5) / 10. + (location.top - bounds.top) as f64)
+                    / sh
+                    - 0.5);
             if (0.0..1.).contains(&x) && (0.0..1.).contains(&y) {
                 let [r, g, b] = b
                     .get_pixel(

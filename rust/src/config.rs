@@ -17,7 +17,7 @@ pub fn binary(name: &str, b: Vec<u8>) -> std::io::Result<()> {
     )
 }
 pub fn defaults() -> V {
-    json!({"City":"宣州","Font":"Segoe UI","Tone":"浅色","Lat":30.94658,"Lon":118.7495,"Motion":true,"Clock":true,"Weather":true,"Audio":true,"Pad":true,"Alerts":true,"Daily":true,"Reverse":false,"SwapDevices":false,"Scale":100,"Gap":36,"RowGap":16,"HeadSeconds":15,"PadSeconds":5,"WeatherMinutes":15,"Threshold":60,"Warnings":true,"PriorityPulse":true,"Cooling":true,"RainChart":true,"CoolingDegrees":5,"ApiHost":null,"ProtectedKey":null})
+    json!({"City":"宣州","Font":"Segoe UI","Tone":"浅色","Lat":30.94658,"Lon":118.7495,"Motion":true,"Clock":true,"Weather":true,"Audio":true,"Pad":true,"AudioName":"","PadName":"","Media":true,"Alerts":true,"Daily":true,"Reverse":false,"SwapDevices":false,"Scale":100,"Gap":36,"RowGap":16,"HeadSeconds":15,"PadSeconds":5,"WeatherMinutes":15,"Threshold":60,"Warnings":true,"PriorityPulse":true,"Cooling":true,"RainChart":true,"CoolingDegrees":5,"ApiHost":null,"ProtectedKey":null,"Screen":"","Anchor":"右上","OffsetX":0,"OffsetY":0,"LockPosition":false,"Snap":true,"Eco":false,"ShowMode":true})
 }
 pub fn coords(p: &V) -> String {
     format!(
@@ -46,6 +46,16 @@ pub fn valid(p: &V) -> Res<()> {
         if !p[k].as_i64().is_some_and(|v| (lo..=hi).contains(&v)) {
             return Err("设置超出范围，请检查数值");
         }
+    }
+    if !matches!(
+        p["Anchor"].as_str(),
+        Some("右上" | "左上" | "右下" | "左下" | "自由")
+    ) || !p["Screen"].is_string()
+        || ["OffsetX", "OffsetY"]
+            .iter()
+            .any(|k| !p[*k].as_i64().is_some_and(|n| (0..=200000).contains(&n)))
+    {
+        return Err("请检查屏幕位置");
     }
     let font = p["Font"].as_str().unwrap_or("");
     if font.trim().is_empty() || font.chars().count() > 100 || font.contains(['/', '\\', ':', '#'])
@@ -264,6 +274,21 @@ mod tests {
         assert!(crypt(&m, "bad", false).is_err());
         assert!(host_ok(h));
         assert!(!host_ok("example.com/a.qweatherapi.com"))
+    }
+    #[test]
+    fn device_labels() {
+        let p = defaults();
+        let renamed = draft(
+            &p,
+            &json!({"options":{"PadName":"我的手柄","AudioName":"TWS"}}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(renamed["PadName"], "我的手柄");
+        assert_eq!(renamed["AudioName"], "TWS");
+        let reset = draft(&renamed, &json!({"options":{"PadName":""}}), false).unwrap();
+        assert_eq!(reset["PadName"], "");
+        assert_eq!(reset["AudioName"], "TWS");
     }
     #[test]
     fn draft_isolation() {

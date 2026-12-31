@@ -33,6 +33,39 @@ pub const UI: &str = "Microsoft YaHei UI";
 pub fn hwnd(w: &Window) -> HWND {
     HWND(w.hwnd() as _)
 }
+// Tao rewrites the extended styles when showing or maximizing a window.
+// Keep the already painted layered surface attached throughout that change.
+type StyleProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM, usize, usize) -> LRESULT;
+#[link(name = "comctl32")]
+unsafe extern "system" {
+    fn SetWindowSubclass(hwnd: HWND, proc: StyleProc, id: usize, data: usize) -> i32;
+    fn RemoveWindowSubclass(hwnd: HWND, proc: StyleProc, id: usize) -> i32;
+    fn DefSubclassProc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT;
+}
+unsafe extern "system" fn keep_layer(
+    h: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    unsafe {
+        if msg == WM_NCDESTROY {
+            let _ = RemoveWindowSubclass(h, keep_layer, id);
+        }
+        let result = DefSubclassProc(h, msg, w, l);
+        if msg == WM_STYLECHANGING && w.0 as i32 == GWL_EXSTYLE.0 && l.0 != 0 {
+            (*(l.0 as *mut STYLESTRUCT)).styleNew |= WS_EX_LAYERED.0;
+        }
+        result
+    }
+}
+pub fn stable_settings(w: &Window) {
+    unsafe {
+        let _ = SetWindowSubclass(hwnd(w), keep_layer, 1, 0);
+    }
+}
 pub fn layered(w: &Window) {
     unsafe {
         let h = hwnd(w);
@@ -110,19 +143,39 @@ pub struct Hit {
     pub cmd: String,
     pub hint: String,
 }
+#[derive(Clone, Copy)]
+struct Meter {
+    from: f32,
+    to: f32,
+    start: std::time::Instant,
+}
+impl Meter {
+    fn value(&self) -> f32 {
+        let t = (self.start.elapsed().as_secs_f32() / 0.32).min(1.);
+        self.to + (self.from - self.to) * (1. - t).powi(3)
+    }
+}
 pub struct Canvas {
+    meters: [Option<Meter>; 4],
+    pub transitioning: bool,
+
     target: ID2D1DCRenderTarget,
     brush: ID2D1SolidColorBrush,
     write: IDWriteFactory,
     layouts: HashMap<(String, String, i32, i32, bool, bool), IDWriteTextLayout>,
     bitmaps: HashMap<String, ([u32; 2], ID2D1Bitmap)>,
+    atlas: Option<(String, crate::atlas::Atlas, usize)>,
+    pub opacity: u8,
     dib: Option<Dib>,
+    client: RECT,
+    cover: Option<(crate::media::Cover, ID2D1Bitmap)>,
     pub w: f32,
     pub h: f32,
     pub dpi: f32,
     pub tr: [f32; 3],
     pub hits: Vec<Hit>,
     pub mouse: (f32, f32),
+    pub scrub: Option<f32>,
     pub shadow: u32,
     pub font: String,
     pub clip_y: (f32, f32),
@@ -151,24 +204,71 @@ impl Canvas {
                 brush,
                 layouts: HashMap::new(),
                 bitmaps: HashMap::new(),
+                meters: [None, None, None, None],
+                transitioning: false,
+                atlas: None,
+                opacity: 255,
                 dib: None,
+                client: RECT::default(),
+                cover: None,
                 w: 0.,
                 h: 0.,
                 dpi: 1.,
                 tr: [0., 0., 1.],
                 hits: vec![],
                 mouse: (-1., -1.),
+                scrub: None,
                 shadow: 0,
                 font: UI.into(),
                 clip_y: (0., 9999.),
             })
         }
     }
+    pub fn reset_meter(&mut self, i: usize) {
+        self.meters[i] = None;
+    }
+    pub fn meter(&mut self, i: usize, target: f32, motion: bool) -> f32 {
+        let entry = self.meters[i].get_or_insert(Meter {
+            from: target,
+            to: target,
+            start: std::time::Instant::now(),
+        });
+        if !motion || entry.to != target {
+            *entry = Meter {
+                from: if motion { entry.value() } else { target },
+                to: target,
+                start: std::time::Instant::now(),
+            };
+        }
+        let value = entry.value();
+        self.transitioning |= (value - target).abs() > 0.0002;
+        value
+    }
     pub fn begin(&mut self, w: &Window) -> Result<()> {
+        self.transitioning = false;
         unsafe {
             layered(w);
             let sz = w.inner_size();
             let (x, y) = (sz.width.max(1) as i32, sz.height.max(1) as i32);
+            // A maximized borderless window still has invisible resize borders.
+            // The layered surface covers the outer rectangle, but layout and
+            // input are relative to the client area inside those borders.
+            let outer = w.outer_size();
+            let (width, height) = (outer.width.max(1) as i32, outer.height.max(1) as i32);
+            let mut origin = POINT::default();
+            if width != x || height != y {
+                let mut bounds = RECT::default();
+                GetWindowRect(hwnd(w), &mut bounds)?;
+                ClientToScreen(hwnd(w), &mut origin).ok()?;
+                origin.x -= bounds.left;
+                origin.y -= bounds.top;
+            }
+            let client = RECT {
+                left: origin.x,
+                top: origin.y,
+                right: origin.x + x,
+                bottom: origin.y + y,
+            };
             self.dpi = w.scale_factor() as f32;
             self.w = x as f32 / self.dpi;
             self.h = y as f32 / self.dpi;
@@ -180,21 +280,15 @@ impl Canvas {
             if self.layouts.len() > 240 {
                 self.layouts.clear()
             }
-            if !self
-                .dib
-                .as_ref()
-                .is_some_and(|d| d.size.cx == x && d.size.cy == y)
+            if self.client != client
+                || !self
+                    .dib
+                    .as_ref()
+                    .is_some_and(|d| d.size.cx == width && d.size.cy == height)
             {
-                let d = Dib::new(x, y)?;
-                self.target.BindDC(
-                    d.dc,
-                    &RECT {
-                        left: 0,
-                        top: 0,
-                        right: x,
-                        bottom: y,
-                    },
-                )?;
+                let d = Dib::new(width, height)?;
+                self.target.BindDC(d.dc, &client)?;
+                self.client = client;
                 self.dib = Some(d);
             }
             self.target.SetDpi(96. * self.dpi, 96. * self.dpi);
@@ -207,6 +301,11 @@ impl Canvas {
         unsafe {
             self.target.EndDraw(None, None)?;
             let d = self.dib.as_ref().unwrap();
+            // Discard a stale frame instead of resizing the HWND during a repaint.
+            let outer = w.outer_size();
+            if outer.width != d.size.cx as u32 || outer.height != d.size.cy as u32 {
+                return Ok(());
+            }
             UpdateLayeredWindow(
                 hwnd(w),
                 None,
@@ -218,7 +317,7 @@ impl Canvas {
                 Some(&BLENDFUNCTION {
                     BlendOp: 0,
                     BlendFlags: 0,
-                    SourceConstantAlpha: 255,
+                    SourceConstantAlpha: self.opacity,
                     AlphaFormat: 1,
                 }),
                 ULW_ALPHA,
@@ -369,6 +468,31 @@ impl Canvas {
             (layout.clone(), m)
         }
     }
+    pub fn song_text(&mut self, b: Box4, text: &str, size: f32, col: u32, bold: bool) {
+        let z = self.tr[2];
+        let fits = |c: &mut Self, s: &str| {
+            c.layout(s, size * z, b[2] * z, bold, false).1.width <= b[2] * z
+        };
+        if fits(self, text) {
+            self.text(b, text, size, col, bold, -1);
+            return;
+        }
+        let mut lo = 0;
+        let mut hi = text.chars().count();
+        let mut best = String::from("…");
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let mut candidate: String = text.chars().take(mid).collect();
+            candidate.push('…');
+            if fits(self, &candidate) {
+                best = candidate;
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        self.text(b, &best, size, col, bold, -1);
+    }
     pub fn text(&mut self, b: Box4, s: &str, size: f32, col: u32, bold: bool, align: i32) {
         if s.is_empty() || b[2] <= 1. {
             return;
@@ -461,6 +585,69 @@ impl Canvas {
         self.text(b, &glyph.to_string(), b[3].min(16.), col, false, 0);
         self.font = f;
     }
+    pub fn set_cover(&mut self, pixels: Option<&crate::media::Cover>) {
+        let Some(pixels) = pixels else {
+            self.cover = None;
+            return;
+        };
+        if self
+            .cover
+            .as_ref()
+            .is_some_and(|(old, _)| std::sync::Arc::ptr_eq(old, pixels))
+        {
+            return;
+        }
+        use crate::media::SIDE;
+        self.cover = None;
+        if pixels.len() != (SIDE * SIDE * 4) as usize {
+            return;
+        }
+        let size = D2D_SIZE_U {
+            width: SIDE,
+            height: SIDE,
+        };
+        if let Ok(bitmap) = unsafe {
+            self.target.CreateBitmap(
+                size,
+                Some(pixels.as_ptr().cast()),
+                SIDE * 4,
+                &D2D1_BITMAP_PROPERTIES {
+                    pixelFormat: FORMAT,
+                    dpiX: 96.,
+                    dpiY: 96.,
+                },
+            )
+        } {
+            self.cover = Some((pixels.clone(), bitmap));
+        }
+    }
+    pub fn draw_cover(&self, b: Box4) -> bool {
+        let Some((_, bitmap)) = &self.cover else {
+            return false;
+        };
+        unsafe {
+            self.target.DrawBitmap(
+                bitmap,
+                Some(&self.rect(b)),
+                1.,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+        }
+        true
+    }
+    pub fn trim(&mut self, all: bool) {
+        if all {
+            self.cover = None;
+        }
+        self.atlas = None;
+        self.bitmaps
+            .retain(|name, _| !all && matches!(name.as_str(), "audio" | "pad"));
+        if all {
+            self.layouts.clear();
+            self.layouts.shrink_to_fit()
+        }
+    }
     pub fn image(&mut self, b: Box4, name: &str, frame: Option<usize>, opacity: f32) {
         unsafe {
             let bounds = self.rect(b);
@@ -476,16 +663,30 @@ impl Canvas {
                 let Some(bytes) = asset(&format!("/{name}.png")) else {
                     return;
                 };
-                let Ok(img) = image::load_from_memory(bytes) else {
-                    return;
-                };
-                let mut img = img.into_rgba8();
-                for p in img.pixels_mut() {
-                    p.0.swap(0, 2);
-                    for i in 0..3 {
-                        p[i] = (p[i] as u16 * p[3] as u16 / 255) as u8
+                let mut img = if frame.is_some() {
+                    let Some(mut atlas) = crate::atlas::Atlas::load(bytes) else {
+                        return;
+                    };
+                    let idx = frame.unwrap();
+                    let Some(raw) = atlas.frame(idx) else { return };
+                    let Some(img) = image::RgbaImage::from_raw(96, 96, raw.to_vec()) else {
+                        return;
+                    };
+                    self.atlas = Some((name.to_owned(), atlas, idx));
+                    img
+                } else {
+                    let Ok(img) = image::load_from_memory(bytes) else {
+                        return;
+                    };
+                    let mut img = img.into_rgba8();
+                    for p in img.pixels_mut() {
+                        p.0.swap(0, 2);
+                        for i in 0..3 {
+                            p[i] = (p[i] as u16 * p[3] as u16 / 255) as u8
+                        }
                     }
-                }
+                    img
+                };
                 // Filter devices just once per output size, in premultiplied BGRA.
                 if frame.is_none() {
                     let scale =
@@ -527,18 +728,19 @@ impl Canvas {
             }
             let bmp = &self.bitmaps[name].1;
             let size = bmp.GetSize();
-            let (sw, sh, left, top) = if let Some(i) = frame {
-                let sw = size.width / COLUMNS as f32;
-                let sh = size.height / ROWS as f32;
-                (
-                    sw,
-                    sh,
-                    (i % COLUMNS) as f32 * sw,
-                    ((i % FRAMES) / COLUMNS) as f32 * sh,
-                )
-            } else {
-                (size.width, size.height, 0., 0.)
-            };
+            if let (Some(idx), Some((key, atlas, prev))) = (frame, self.atlas.as_mut()) {
+                if key == name && *prev != idx {
+                    let Some(raw) = atlas.frame(idx) else { return };
+                    if bmp
+                        .CopyFromMemory(None, raw.as_ptr().cast(), 96 * 4)
+                        .is_err()
+                    {
+                        return;
+                    }
+                    *prev = idx;
+                }
+            }
+            let (sw, sh, left, top) = (size.width, size.height, 0., 0.);
             let scale = if frame.is_some() {
                 (b[2] / sw).min(b[3] / sh) * self.tr[2] * self.dpi
             } else {

@@ -1,7 +1,5 @@
 //! SCM-only process. Reads the existing Flydigi driver's fixed GamePadInfo report.
-mod battery_cache;
-#[allow(dead_code)]
-mod devices;
+use crate::{battery_cache, devices};
 use std::{
     ffi::c_void,
     ptr,
@@ -52,11 +50,11 @@ fn run(h: SERVICE_STATUS_HANDLE) -> std::io::Result<()> {
     )?;
     let _ = key.delete_value(VALUE);
     report(h, SERVICE_RUNNING, 0);
-    let mut valid = false;
+    let mut last_good = None;
     while !STOP.load(Ordering::Acquire) {
         if let Some((pct, power)) = devices::query_receiver() {
             let mut bytes = ticks().to_le_bytes().to_vec();
-            bytes.extend([pct as u8, power as u8]);
+            bytes.extend([pct as u8, power.map(u8::from).unwrap_or(2)]);
             key.set_raw_value(
                 VALUE,
                 &RegValue {
@@ -64,10 +62,13 @@ fn run(h: SERVICE_STATUS_HANDLE) -> std::io::Result<()> {
                     vtype: REG_BINARY,
                 },
             )?;
-            valid = true;
-        } else if valid {
+            last_good = Some(ticks());
+        } else if last_good
+            .is_some_and(|at| ticks().saturating_sub(at) >= crate::battery_cache::MAX_AGE_MS)
+        {
+            // Leave the original timestamp intact across transient filter timeouts.
             let _ = key.delete_value(VALUE);
-            valid = false;
+            last_good = None;
         }
         for _ in 0..12 {
             if STOP.load(Ordering::Acquire) {
@@ -93,7 +94,7 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
     };
     report(h, SERVICE_STOPPED, error)
 }
-fn main() {
+pub fn dispatch() {
     let mut name = devices::wide(NAME);
     let table = [
         SERVICE_TABLE_ENTRYW {

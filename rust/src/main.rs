@@ -1,8 +1,11 @@
 #![windows_subsystem = "windows"]
+mod atlas;
 mod battery_cache;
+mod battery_service;
 mod config;
 mod desktop;
 mod devices;
+mod media;
 mod weather;
 use config::{Res, coords};
 use serde_json::{Value as V, json};
@@ -38,9 +41,11 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 #[derive(Debug)]
 enum Msg {
     Key(usize),
+    MediaChanged,
+    CoverReady(u64, V, media::Cover),
+    Music(u64, V, Option<media::Cover>),
     Data(&'static str, u64, Res<V>),
     Reply(u64, V),
-    Tick,
 }
 type Proxy = EventLoopProxy<Msg>;
 const DESK: usize = 0;
@@ -54,11 +59,13 @@ struct Panel {
     pressed: String,
     click: Option<Instant>,
     shown: bool,
+    opened: Instant,
+    entering: bool,
 }
 impl Panel {
     fn new(i: usize, target: &EventLoopWindowTarget<Msg>, p: &V) -> Self {
         let settings = i == SETTINGS;
-        let a = desktop::area();
+        let a = desktop::screen(&desktop::screens(), p).work;
         let mut b = WindowBuilder::new()
             .with_title(["DeskGlimpse", "DeskGlimpse 设置", "气象预警"][i])
             .with_decorations(false)
@@ -91,6 +98,9 @@ impl Panel {
             ));
         }
         paint::layered(&window);
+        if settings {
+            paint::stable_settings(&window);
+        }
         Self {
             window,
             c: Canvas::new().expect("Direct2D"),
@@ -102,6 +112,8 @@ impl Panel {
             pressed: String::new(),
             click: None,
             shown: false,
+            opened: Instant::now(),
+            entering: true,
         }
     }
     fn show(&self) {
@@ -116,17 +128,32 @@ impl Panel {
         data: &V,
         frame: usize,
         parent: Option<&Window>,
+        monitor: &desktop::Screen,
     ) -> windows::core::Result<(f64, f64)> {
         let win = &self.window;
         let c = &mut self.c;
-        let area = desktop::area();
+        let area = monitor.work;
         let dpi = win.scale_factor();
         let aw = (area.right - area.left) as f32 / dpi as f32 - 14.;
         let ah = (area.bottom - area.top) as f32 / dpi as f32 - 12.;
         if !self.shown && i == ALERT {
-            desktop::position(win, 396f32.min(aw) as _, 380f32.min(ah) as _, parent)
+            desktop::position(
+                win,
+                396f32.min(aw) as _,
+                380f32.min(ah) as _,
+                parent,
+                monitor,
+                &data["o"],
+            )
         }
         let f = &mut self.form;
+        let t = if i != SETTINGS && data["o"]["Motion"] == true {
+            (self.opened.elapsed().as_secs_f32() / 0.18).min(1.)
+        } else {
+            1.
+        };
+        self.entering = t < 1.;
+        c.opacity = (255. - 180. * (1. - t).powi(3)) as u8;
         for _ in 0..5 {
             c.begin(win)?;
             let mut size = (c.w, c.h);
@@ -179,7 +206,7 @@ impl Panel {
                     || (h * dpi).ceil() as u32 != actual.height
                     || i == DESK && !self.shown)
             {
-                desktop::position(win, w, h, parent);
+                desktop::position(win, w, h, parent, monitor, &data["o"]);
                 if (w * dpi).ceil() as u32 != actual.width
                     || (h * dpi).ceil() as u32 != actual.height
                 {
@@ -202,7 +229,17 @@ impl Panel {
         Ok((c.w as _, c.h as _))
     }
 }
+struct Drag {
+    grip: (i32, i32),
+    start: (i32, i32),
+    moved: bool,
+}
 struct App {
+    screens: Vec<desktop::Screen>,
+    drag: Option<Drag>,
+    battery: bool,
+    hidden_since: Option<Instant>,
+
     proxy: Proxy,
     state: V,
     frame: usize,
@@ -211,6 +248,10 @@ struct App {
     p: V,
     audio: V,
     pad: V,
+    pad_filter: devices::PadFilter,
+    media: V,
+    cover: Option<media::Cover>,
+    player: std::sync::mpsc::Sender<media::Request>,
     w: Weather,
     preview: Weather,
     generation: u64,
@@ -250,7 +291,16 @@ impl App {
         } else {
             0
         };
-        match v.draw(i, &self.state, frame, parent) {
+        if i != ALERT {
+            v.c.set_cover(self.cover.as_ref());
+        }
+        match v.draw(
+            i,
+            &self.state,
+            frame,
+            parent,
+            desktop::screen(&self.screens, &self.p),
+        ) {
             Ok(size) if i == DESK => {
                 if size != self.size && self.p["Tone"] == "自动" {
                     self.due.remove("tone");
@@ -276,6 +326,7 @@ impl App {
             self.preview = Weather::default();
             self.due.remove("tone");
             self.due.remove("audio");
+            self.due.remove("media");
             self.due.remove("pad");
         }
         if i == ALERT {
@@ -308,9 +359,10 @@ impl App {
                 .unwrap_or_else(|| v["status"].as_str().unwrap_or("—").to_owned())
         };
         self.desk().set_title(&format!(
-            "DeskGlimpse · 耳机电量 · {} {} · 黑武士4 {}",
-            self.audio["name"].as_str().unwrap_or(""),
+            "DeskGlimpse · 耳机电量 · {} {} · {} {}",
+            ui::device_name(&self.p, &self.audio, false),
             label(&self.audio),
+            ui::device_name(&self.p, &self.pad, true),
             label(&self.pad)
         ));
         if self.selected.as_deref().is_some_and(|id| {
@@ -325,11 +377,43 @@ impl App {
         opts.as_object_mut().unwrap().remove("ProtectedKey");
         opts.as_object_mut().unwrap().remove("ApiHost");
         let dark = self.p["Tone"] == "深色" || (self.p["Tone"] == "自动" && self.light);
-        let data = json!({"type":"state","o":opts,"weather":w,"audio":self.audio,"pad":self.pad,"dark":dark,"selected":self.selected,"active":self.visible||self.views[SETTINGS].is_some()});
+        if self.p["Media"] != true {
+            self.media = V::Null;
+            self.cover = None;
+            self.due.remove("media");
+        }
+        let data = json!({"type":"state","o":opts,"weather":w,"audio":self.audio,"pad":self.pad,"media":self.media,"dark":dark,"selected":self.selected,"active":self.visible||self.views[SETTINGS].is_some()});
 
+        let changed = self.state != data;
+        if data["o"]["Weather"] != true && self.state["o"]["Weather"] == true {
+            for panel in self.views.iter_mut().flatten() {
+                panel.c.trim(false)
+            }
+        }
+        let position_changed = ["Screen", "Anchor", "OffsetX", "OffsetY"]
+            .iter()
+            .any(|k| self.state["o"][*k] != data["o"][*k]);
         self.state = data;
-        for i in 0..3 {
-            self.render(i)
+        if position_changed {
+            self.due.remove("tone");
+            self.place();
+        }
+        if self.visible && (changed || self.views[DESK].as_ref().is_some_and(|v| !v.shown)) {
+            self.render(DESK)
+        }
+        if let Some(v) = self.views[SETTINGS].as_mut() {
+            if v.form.tab >= 2 {
+                v.c.trim(false)
+            }
+        }
+        self.render(SETTINGS);
+        if let Some(panel) = self.views[ALERT].as_mut() {
+            if position_changed {
+                panel.shown = false
+            }
+            if changed || !panel.shown {
+                self.render(ALERT)
+            }
         }
     }
     fn refresh(&mut self, force: bool) {
@@ -337,6 +421,7 @@ impl App {
         let p = &self.saved;
         if force {
             self.due.remove("audio");
+            self.due.remove("media");
             self.due.remove("pad");
             if t - self.manual
                 >= if self.w.data.contains_key("current") {
@@ -355,7 +440,10 @@ impl App {
         let background = ["Alerts", "Cooling", "Warnings"]
             .iter()
             .any(|&k| p[k] == true);
-        for k in ["audio", "pad", "tone", "preview"].into_iter().chain(KINDS) {
+        for k in ["audio", "pad", "media", "tone", "preview"]
+            .into_iter()
+            .chain(KINDS)
+        {
             if self.busy.contains(k) || self.due.get(k).copied().unwrap_or(0) > t {
                 continue;
             }
@@ -367,6 +455,7 @@ impl App {
                 "pad" if visible && self.p["Pad"] == true => {
                     self.p["PadSeconds"].as_i64().unwrap_or(5)
                 }
+                "media" if visible && self.p["Media"] == true => 3,
                 "tone" if visible && self.p["Tone"] == "自动" => 60,
                 "preview"
                     if self.changed()
@@ -388,6 +477,13 @@ impl App {
                 "minutely" if p["Alerts"] == true || p["RainChart"] == true => 300,
                 _ => continue,
             };
+            if k == "media" {
+                if self.player.send((self.generation, None)).is_ok() {
+                    self.busy.insert(k);
+                }
+                self.due.insert(k, t + seconds);
+                continue;
+            }
             self.busy.insert(k);
             self.due.insert(k, t + seconds);
             if k == "current" {
@@ -404,12 +500,13 @@ impl App {
             } else {
                 self.generation
             };
-            let dim = self.desk().inner_size();
+            let bounds = desktop::screen(&self.screens, &self.p).bounds;
+            let location = desktop::rect(self.desk());
             thread::spawn(move || {
                 let r = std::panic::catch_unwind(|| match k {
                     "audio" => Ok(devices::audio()),
                     "pad" => Ok(devices::pad()),
-                    "tone" => Ok(json!(desktop::light(dim.width as f64, dim.height as f64))),
+                    "tone" => Ok(json!(desktop::light(bounds, location))),
                     "preview" => weather::fetch(&options, "current"),
                     _ => weather::fetch(&options, k),
                 })
@@ -432,7 +529,14 @@ impl App {
         self.busy.remove(k);
         match k {
             "audio" => self.audio = r.unwrap_or(json!({"status":"读取失败"})),
-            "pad" => self.pad = r.unwrap_or(json!({"status":"状态未知"})),
+            "pad" => {
+                let next = r.unwrap_or(json!({"status":"状态未知"}));
+                if self.pad_filter.hold(&self.pad, &next, Instant::now()) {
+                    self.due.insert("pad", now() + 3);
+                } else {
+                    self.pad = next;
+                }
+            }
             "tone" => self.light = r == Ok(json!(true)),
             _ => {
                 if k == "current" {
@@ -552,6 +656,23 @@ impl App {
                 2 => return true,
                 _ => (),
             },
+            _ if i == DESK && cmd.starts_with("media:") => {
+                let key = &cmd[6..];
+                let mut track = self.media.clone();
+                if let Some(map) = track.as_object_mut() {
+                    map.remove("timeline");
+                }
+                if (self.media[key] == true
+                    || key.starts_with("seek:") && self.media["timeline"]["seek"] == true)
+                    && self
+                        .player
+                        .send((self.generation, Some((key.into(), track))))
+                        .is_ok()
+                {
+                    self.busy.insert("media");
+                    self.due.insert("media", now() + 1);
+                }
+            }
             "refresh" if i == DESK => self.refresh(true),
             "rain" | "drop" if i == DESK => self.w.dismiss(&self.saved, cmd),
             "close" if i == ALERT => self.close(i),
@@ -579,12 +700,72 @@ impl App {
         }
         false
     }
+    fn place(&self) {
+        if self.drag.is_none() {
+            desktop::position(
+                self.desk(),
+                self.size.0,
+                self.size.1,
+                None,
+                desktop::screen(&self.screens, &self.p),
+                &self.p,
+            )
+        }
+    }
+    fn move_desktop(&mut self, finish: bool) {
+        let Some(d) = self.drag.as_mut() else { return };
+        if let Some(pt) = desktop::pointer() {
+            d.moved |= pt.0.abs_diff(d.start.0) > 4 || pt.1.abs_diff(d.start.1) > 4;
+            if d.moved {
+                desktop::drag(
+                    &self.views[0].as_ref().unwrap().window,
+                    pt,
+                    d.grip,
+                    &self.screens,
+                    &mut self.p,
+                );
+            }
+        }
+        if finish {
+            let Some(d) = self.drag.take() else { return };
+            if !d.moved {
+                return;
+            }
+            self.views[0].as_mut().unwrap().click = None;
+            if let Some(panel) = self.views[SETTINGS].as_mut() {
+                for key in ["Screen", "Anchor", "OffsetX", "OffsetY"] {
+                    panel.form.draft[key] = self.p[key].clone()
+                }
+            } else if config::save(&self.p).is_ok() {
+                self.saved = self.p.clone()
+            }
+            self.update();
+            self.place()
+        }
+    }
     fn input(
         &mut self,
         i: usize,
         event: WindowEvent<'_>,
         target: &EventLoopWindowTarget<Msg>,
     ) -> bool {
+        if i == DESK && self.drag.is_some() {
+            if matches!(&event, WindowEvent::CursorMoved { .. }) {
+                self.move_desktop(false);
+                return false;
+            }
+            if matches!(
+                &event,
+                WindowEvent::MouseInput {
+                    button: MouseButton::Left,
+                    state: ElementState::Released,
+                    ..
+                }
+            ) {
+                self.move_desktop(true);
+                return false;
+            }
+        }
         let v = self.views[i].as_mut().unwrap();
         let f = &mut v.form;
         let c = &mut v.c;
@@ -600,6 +781,7 @@ impl App {
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 f.commit();
+                f.popup.clear();
                 self.render(i);
                 return false;
             }
@@ -611,7 +793,11 @@ impl App {
             WindowEvent::CursorMoved { position, .. } => {
                 let old = c.hovered().cloned();
                 c.mouse = (position.x as f32 / c.dpi, position.y as f32 / c.dpi);
-                if v.pressed == "scroll" {
+                if v.pressed == "media:seek" {
+                    if let Some(hit) = c.hits.iter().find(|hit| hit.cmd == "media:seek") {
+                        c.scrub = Some(((c.mouse.0 - hit.b[0]) / hit.b[2]).clamp(0., 1.));
+                    }
+                } else if v.pressed == "scroll" {
                     let (top, h) = if i == SETTINGS {
                         (105., c.h - 173.)
                     } else {
@@ -622,13 +808,17 @@ impl App {
                 } else {
                     let hot = c.hovered();
                     v.window.set_cursor_icon(
-                        if hot.is_some_and(|a| !a.cmd.is_empty() && a.cmd != "drag") {
+                        if hot.is_some_and(|a| {
+                            !a.cmd.is_empty() && !matches!(a.cmd.as_str(), "drag" | "disabled")
+                        }) {
                             tao::window::CursorIcon::Hand
                         } else {
                             tao::window::CursorIcon::Default
                         },
                     );
-                    if old.as_ref().map(|a| a.b) == hot.map(|a| a.b) {
+                    if old.as_ref().map(|a| a.b) == hot.map(|a| a.b)
+                        && !hot.is_some_and(|h| h.cmd == "media:seek")
+                    {
                         return false;
                     }
                 }
@@ -698,6 +888,13 @@ impl App {
                         }
                     }
                     v.pressed = name.into();
+                    if name == "media:seek"
+                        && let Some(b) = hit.as_ref().map(|h| h.b)
+                    {
+                        c.scrub = Some(((c.mouse.0 - b[0]) / b[2]).clamp(0., 1.));
+                        self.render(i);
+                        return false;
+                    }
                     if !f.popup.is_empty() && name.is_empty() {
                         f.popup.clear();
                         self.render(i);
@@ -727,8 +924,23 @@ impl App {
                             .into()
                         } else if name == "drag" {
                             cmd = "drag".into()
+                        } else if self.p["LockPosition"] != true
+                            && let Some(pt) = desktop::pointer()
+                        {
+                            let r = desktop::rect(&v.window);
+                            self.drag = Some(Drag {
+                                grip: (pt.0 - r.left, pt.1 - r.top),
+                                start: pt,
+                                moved: false,
+                            })
                         }
                     }
+                } else if v.pressed == "media:seek" {
+                    v.pressed.clear();
+                    if let Some(f) = c.scrub.take() {
+                        cmd = format!("media:seek:{f}");
+                    }
+                    self.render(i);
                 } else if std::mem::take(&mut v.pressed) == name
                     && !name.starts_with("edit:")
                     && !matches!(name, "scroll" | "drag")
@@ -747,6 +959,13 @@ impl App {
     }
 }
 fn main() {
+    // Dispatch before the desktop mutex, settings, windowing and network initialization.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--battery-service")
+    {
+        return battery_service::dispatch();
+    }
     if !desktop::single() {
         return;
     }
@@ -780,6 +999,10 @@ fn main() {
     let p = config::load();
     let w = Weather::load(&p);
     let mut app = App {
+        screens: desktop::screens(),
+        drag: None,
+        battery: desktop::on_battery(),
+        hidden_since: None,
         proxy: proxy.clone(),
         state: V::Null,
         frame: 0,
@@ -792,6 +1015,10 @@ fn main() {
         edit: 0,
         audio: json!({"status":"正在读取"}),
         pad: json!({"status":"检测中"}),
+        pad_filter: Default::default(),
+        media: V::Null,
+        cover: None,
+        player: media::start(proxy.clone()),
         due: HashMap::new(),
         busy: HashSet::new(),
         visible: true,
@@ -808,70 +1035,144 @@ fn main() {
 
     app.update();
     app.refresh(false);
-    thread::spawn(move || {
-        loop {
-            thread::sleep(Duration::from_millis(1000 / FPS as u64));
-            if proxy.send_event(Msg::Tick).is_err() {
-                break;
-            }
-        }
-    });
     let animation_start = Instant::now();
-    let mut second = 0;
-    let mut minute = 0;
+    let mut maintenance = animation_start;
+    let mut next_frame = animation_start;
+    let mut minute = now() / 60;
     events.run(move |event, target, control| {
-        *control = ControlFlow::Wait;
+        if matches!(*control, ControlFlow::Exit) {
+            return;
+        }
         let k = key.replace(0);
         if k != 0 {
             let _ = app.proxy.send_event(Msg::Key(k));
         }
         match event {
-            Event::UserEvent(msg) => {
-                match msg {
-                    Msg::Tick => {
+            Event::MainEventsCleared => {
+                let time = Instant::now();
+                if time >= maintenance {
+                    maintenance = time + Duration::from_secs(1);
+                    let topology = desktop::screens();
+                    let changed = app.screens != topology;
+                    if changed {
+                        app.screens = topology;
+                        if let Some(v) = app.views[SETTINGS].as_mut() {
+                            v.form.screens = app.screens.clone()
+                        }
+                        if let Some(v) = app.views[ALERT].as_mut() {
+                            v.shown = false
+                        }
+                        app.due.remove("tone");
+                    }
+                    app.battery = desktop::on_battery();
+                    app.place();
+                    let exposed = desktop::sync(app.desk());
+                    if app.visible != exposed {
+                        app.visible = exposed;
+                        app.hidden_since = if exposed { None } else { Some(time) };
+                        app.due.remove("audio");
+                        app.due.remove("pad");
+                        app.update();
+                        if exposed {
+                            app.render(DESK)
+                        }
+                    }
+                    if app
+                        .hidden_since
+                        .is_some_and(|t| time.duration_since(t) >= Duration::from_secs(5))
+                    {
+                        app.views[0].as_mut().unwrap().c.trim(true);
+                        app.hidden_since = None;
+                    }
+                    if let Some(v) = app.views[SETTINGS].as_mut() {
+                        if v.window.is_minimized() {
+                            v.c.trim(true)
+                        }
+                    }
+                    app.refresh(false);
+                    if app.visible
+                        && app.media["playing"] == true
+                        && app.media["timeline"].is_object()
+                        && (app.p["Motion"] != true || app.p["Weather"] != true)
+                    {
+                        app.render(DESK);
+                    }
+                    if minute != now() / 60 || changed || !app.views[0].as_ref().unwrap().shown {
+                        minute = now() / 60;
+                        app.update();
+                        if app.visible {
+                            app.render(DESK)
+                        }
+                    }
+                }
+                if app.drag.is_some() && !desktop::held() {
+                    app.move_desktop(true)
+                }
+                let motion = app.p["Motion"] == true;
+                let animated = motion
+                    && (app.p["Weather"] == true
+                        || app.p["Pad"] == true && app.pad["status"] == "充电中"
+                        || app.p["Audio"] == true && app.audio["status"] == "充电中");
+                let mut wake = maintenance;
+                let mut interval = Duration::from_secs(1);
+                let mut dirty = [false; 3];
+                for (i, view) in app.views.iter().enumerate() {
+                    let Some(v) = view else { continue };
+                    if (i == DESK && !app.visible) || v.window.is_minimized() {
+                        continue;
+                    }
+                    let transition = v.entering || v.form.animating() || v.c.transitioning;
+                    let looping = animated && (i == DESK || i == SETTINGS && v.form.tab < 2);
+                    if transition || looping {
+                        let period = if app.p["Eco"] == true {
+                            200
+                        } else if transition {
+                            16
+                        } else if app.battery || i == SETTINGS {
+                            100
+                        } else {
+                            50
+                        };
+                        interval = interval.min(Duration::from_millis(period));
+                        dirty[i] = true;
+                    }
+                }
+                if dirty.iter().any(|b| *b) {
+                    if next_frame > time + interval {
+                        next_frame = time + interval
+                    }
+                    if time >= next_frame {
                         let next = (animation_start.elapsed().as_millis() * FPS as u128 / 1000
                             % FRAMES as u128) as usize;
-                        let changed = app.frame != next;
-                        let preview_dirty = app.frame / 2 != next / 2;
+                        let prev = app.frame;
                         app.frame = next;
-                        let t = now();
-                        if second != t {
-                            second = t;
-                            desktop::position(app.desk(), app.size.0, app.size.1, None);
-                            let exposed = desktop::sync(app.desk());
-                            if exposed != app.visible {
-                                app.visible = exposed;
-                                app.due.remove("audio");
-                                app.due.remove("pad");
-                                app.update()
+                        for (i, draw) in dirty.iter().enumerate() {
+                            if !draw {
+                                continue;
                             }
-                            app.refresh(false);
-                            if !app.views[DESK].as_ref().unwrap().shown {
-                                app.render(DESK)
-                            }
-                            if minute != t / 60 {
-                                minute = t / 60;
-                                app.update();
-                                return;
-                            }
-                        }
-                        if changed
-                            && app.p["Motion"] == true
-                            && (app.p["Weather"] == true
-                                || app.pad["status"] == "充电中"
-                                || app.audio["status"] == "充电中")
-                        {
-                            if app.visible || !app.views[DESK].as_ref().unwrap().shown {
-                                app.render(DESK)
-                            }
-                            if app.views[SETTINGS].as_ref().is_some_and(|v| v.form.tab < 2)
-                                && preview_dirty
+                            let v = app.views[i].as_ref().unwrap();
+                            if v.entering
+                                || v.form.animating()
+                                || v.c.transitioning
+                                || if i == SETTINGS {
+                                    prev / 2 != next / 2
+                                } else {
+                                    prev != next
+                                }
                             {
-                                app.render(SETTINGS)
+                                app.render(i)
                             }
                         }
-                        return;
+                        next_frame = time + interval;
                     }
+                    wake = wake.min(next_frame)
+                } else {
+                    next_frame = time
+                }
+                *control = ControlFlow::WaitUntil(wake);
+            }
+            Event::UserEvent(msg) => {
+                match msg {
                     Msg::Key(k) => {
                         let i = if app.views[ALERT]
                             .as_ref()
@@ -919,7 +1220,68 @@ fn main() {
                             app.action(i, cmd, target);
                         }
                     }
-                    Msg::Data(k, g, r) => app.result(k, g, r),
+                    Msg::CoverReady(g, track, cover) => {
+                        if g != app.generation
+                            || app.p["Media"] != true
+                            || !media::same_track(&track, &app.media)
+                        {
+                            return;
+                        }
+                        app.cover = Some(cover);
+                        if app.visible {
+                            app.render(DESK)
+                        }
+                        app.render(SETTINGS);
+                        return;
+                    }
+                    Msg::MediaChanged => {
+                        if app.p["Media"] == true {
+                            app.due.remove("media");
+                            app.refresh(false);
+                        }
+                        return;
+                    }
+                    Msg::Music(g, value, cover) => {
+                        if g != app.generation {
+                            return;
+                        }
+                        app.busy.remove("media");
+                        if app.p["Media"] != true {
+                            return;
+                        }
+                        if !app.due.contains_key("media") {
+                            app.refresh(false);
+                        }
+                        let changed = app.cover != cover;
+                        if !changed && value == app.media {
+                            return;
+                        }
+                        if ["title", "artist", "source", "album"]
+                            .iter()
+                            .any(|&k| value[k] != app.media[k])
+                            && let Some(view) = app.views[DESK].as_mut()
+                            && view.pressed == "media:seek"
+                        {
+                            view.pressed.clear();
+                            view.c.scrub = None;
+                        }
+                        app.media = value;
+                        app.cover = cover;
+                        if changed {
+                            app.state["media"] = V::Null;
+                        }
+                    }
+                    Msg::Data(k, g, r) => {
+                        let same = match (k, &r) {
+                            ("audio", Ok(v)) => v == &app.audio,
+                            ("pad", Ok(v)) => v == &app.pad,
+                            _ => false,
+                        };
+                        app.result(k, g, r);
+                        if same {
+                            return;
+                        }
+                    }
                     Msg::Reply(id, v) => {
                         if id == app.edit
                             && app.views[SETTINGS]

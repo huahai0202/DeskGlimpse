@@ -1,29 +1,37 @@
 <p align="center">
-  <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v4.0.0 · Windows 11 原生 Rust 透明桌面组件">
+  <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v4.1.0 · Windows 11 原生 Rust 透明桌面组件">
 </p>
 
 <p align="center">
-  <a href="https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse.exe"><img src="docs/download.svg" width="220" alt="下载单文件版 EXE"></a>
+  <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.1.0/DeskGlimpse.exe"><img src="docs/download.svg" width="220" alt="下载单文件版 EXE"></a>
   &nbsp;
-  <a href="https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse-Service-x64.zip"><img src="docs/download-service.svg" width="220" alt="下载含电量服务的完整包 ZIP"></a>
+  <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.1.0/DeskGlimpse-Service-x64.zip"><img src="docs/download-service.svg" width="220" alt="下载含电量服务的完整包 ZIP"></a>
 </p>
 
 <p align="center">
-  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.0.0">v4.0.0 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">安装、迁移与卸载</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
+  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.1.0">v4.1.0 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">安装、迁移与卸载</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
 </p>
 
-**DeskGlimpse** 在主屏幕右上角显示时间、天气、蓝牙耳机和飞智黑武士 4 的电量。组件贴在桌面上，打开应用窗口就能自然盖住它。点击气象预警可以展开透明详情，再点一次即可收起。
+**DeskGlimpse** 是一款 Windows 11 透明桌面组件。看时间和天气、查看耳机与手柄的电量，或者直接在桌面切歌。组件可以拖到任意显示器，打开其他应用时留在窗口后面。
 
-v4.0.0 使用 **Rust、Win32、Direct2D 和 DirectWrite**，无需安装 WebView2 或 .NET。天气动画每秒 20 帧，设备图标随屏幕缩放调整。主程序以普通权限运行。
+**v4.1.0** 使用 Rust、Win32、Direct2D 和 DirectWrite，无需 WebView2 或 .NET。桌面组件与可选的电量服务共用一个 EXE。桌面始终以普通权限运行，服务由 Windows 单独启动。
 
 ## 选择下载
 
-| 下载 | 适用场景 | 启动方式 |
+| 下载 | 适合谁 | 如何使用 |
 | --- | --- | --- |
-| [单文件版 · EXE](https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse.exe) | 时钟、天气、蓝牙耳机、黑武士 4 蓝灯模式 | 双击 `DeskGlimpse.exe` |
-| [完整包 · ZIP](https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse-Service-x64.zip) | 黑武士 4 白灯模式，需要独立服务读取电量和接电状态 | 解压后按下方说明安装服务，主程序仍以普通权限运行 |
+| [单文件版 · DeskGlimpse.exe](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.1.0/DeskGlimpse.exe) | 使用时钟、天气、音乐、蓝牙耳机和手柄 DInput 模式 | 双击运行 |
+| [完整包 · DeskGlimpse-Service-x64.zip](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.1.0/DeskGlimpse-Service-x64.zip) | 使用黑武士 4 的 XInput 电量服务，或升级已有服务 | 解压后使用随附的安装脚本，详见下文 |
 
-**从旧版升级**　先右键退出旧组件。新版沿用当前 Windows 用户的设置和已加密的天气凭据。已有登录任务的用户可查看[迁移说明](rust/README.md#可选的白灯电量服务)，避免重复自启。
+**升级提醒**　先右键退出旧组件。只使用单文件版时直接运行新版即可。已安装电量服务的用户请下载 ZIP 并执行 `Upgrade`。程序沿用当前用户的设置和天气凭据。
+
+## 新版亮点
+
+- **音乐控制**　通过 Windows 媒体会话显示封面、歌名和艺人。点击上一首、播放或暂停、下一首，悬停进度条查看时间，点击或拖动跳转。播放器未开放的操作会变灰。暂停时保留歌曲栏，停止播放后收起。
+- **多屏布局**　在「通用」页选择显示器和四角位置，或拖动组件自由摆放。支持边缘吸附、锁定位置和断屏回退。
+- **设备电量**　在「模块」页分别设置耳机和手柄的显示名称，留空恢复默认值。设备连接时图标渐亮，充电时电量条显示流光。短暂读取失败时保留最近的有效值。
+- **动态帧率**　天气动画保留 120 帧，接电时默认 20 FPS，电池供电时 10 FPS，节能模式 5 FPS。桌面被遮挡后暂停绘制，约 5 秒后释放绘图缓存。
+- **显示修复**　修复设置窗口最大化时反复缩放的问题，减少打开时的颜色闪烁。切歌时优先更新时长和进度，封面随后加载。
 
 ## 快速上手
 
@@ -33,18 +41,22 @@ v4.0.0 使用 **Rust、Win32、Direct2D 和 DirectWrite**，无需安装 WebView
 4. 点击 **保存** 或按 <kbd>Ctrl</kbd> + <kbd>S</kbd> 应用更改。点击 **取消** 可撤销预览。
 
 <p align="center">
-  <img src="docs/rust-settings.png" width="680" alt="Rust 版透明设置窗口，预览时钟、天气、耳机与手柄布局">
-  <br><sub>原生 Rust 版设置预览，设备与天气使用模拟数据。</sub>
+  <img src="docs/rust-settings.png" width="680" alt="Rust 版透明设置窗口，预览时钟、天气、设备与音乐控制">
+  <br><sub>原生 Rust 版设置预览，使用模拟数据。</sub>
 </p>
 
 ## 可选的独立电量服务
 
 黑武士 4 **蓝灯 DInput** 模式可直接通过 HID 读取。**白灯 XInput** 模式的飞智直读需要已安装并运行的[飞智 Xbox 过滤驱动](tools/README.md)。完整包提供电量服务，驱动需另行准备。
 
-退出组件，解压完整包，在解压目录打开管理员 PowerShell，执行一次安装命令。
+退出组件，解压完整包，在解压目录打开管理员 PowerShell。根据安装情况选择一条命令。
 
 ```powershell
+# 首次安装
 .\BatteryService.ps1 Install
+
+# 已安装服务，包括 v4.0.0
+.\BatteryService.ps1 Upgrade
 ```
 
 安装后，以普通权限运行 `%ProgramFiles%\DeskGlimpseNative\DeskGlimpse.exe`。独立服务随系统启动，每约 3 秒查询一次手柄。日常启动主程序无需管理员授权。
@@ -104,7 +116,7 @@ v4.0.0 使用 **Rust、Win32、Direct2D 和 DirectWrite**，无需安装 WebView
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | 估算电量 | 25% | 50% | 75% | 100% | 100% |
 
-低档位按比例估算，仍待放电验证。白灯模式下，组件根据接电状态和电量档位推断「充电中」或「已充满」。充电期间也可能上报 `04`，**判断充电是否结束，请以手柄的充电指示灯为准。**
+**100% 是档位估算值。** 红灯和绿灯都可能上报 `04`。有明确充电报告时显示「充电中」，接电但无法确认充满时显示「已接电」。请以手柄充电指示灯判断是否充满。独立充电时，接电标志无法确定数据是否仍通过 2.4G 接收器传输。
 
 <details>
 <summary><strong>为什么显示「已识别」或「—」？</strong></summary>
@@ -133,6 +145,6 @@ cargo test --locked --release
 cargo build --locked --release
 ```
 
-构建会生成主程序 `DeskGlimpse.exe` 和后台服务 `DeskGlimpseBattery.exe`。详见 [Rust 模块说明](rust/README.md#开发)和[服务安装脚本](rust/BatteryService.ps1)。根目录的 `build.cmd` 仅用于旧版 C# 项目。
+构建只生成一个 `DeskGlimpse.exe`，位于 Cargo 目标目录的 `release` 子目录。服务使用同一文件的 `--battery-service` 入口。详见 [Rust 模块说明](rust/README.md#开发)和[服务安装脚本](rust/BatteryService.ps1)。
 
 手柄通信参考 [Wireless-Device-Battery-Monitor-CN 的 Vader 4 协议说明](https://github.com/fuyue521/Wireless-Device-Battery-Monitor-CN/blob/main/docs/flydigi_vader4.md)。图标外观参考 [vivo TWS 4](https://shop.vivo.com.cn/product/10009469) 和 [黑武士 4 Pro 黑旗联名款](https://furper.com/products/flydigi-vader-4-pro-wireless-gaming-controller)。

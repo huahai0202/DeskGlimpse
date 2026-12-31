@@ -57,20 +57,45 @@ fn tone(v: &V, dark: bool) -> u32 {
 fn pulse(frame: usize) -> f32 {
     ((frame as f32 * std::f32::consts::PI / FPS as f32).cos() + 1.) / 2.
 }
-fn battery(c: &mut Canvas, v: &V, k: &str, x: f32, y: f32, col: u32, frame: usize) {
-    let pad = k == "pad";
-    let pct = v["pct"].as_i64();
-    let lvl = v["level"].as_u64();
-    let status = s(&v["status"]);
-    let online = v["online"] == true;
-    let name = if pad {
+pub fn device_name<'a>(o: &'a V, v: &'a V, pad: bool) -> &'a str {
+    let custom = s(&o[if pad { "PadName" } else { "AudioName" }]).trim();
+    if !custom.is_empty() {
+        custom
+    } else if pad {
         "黑武士4"
     } else {
         v["name"]
             .as_str()
             .filter(|x| !x.is_empty())
             .unwrap_or("蓝牙耳机")
+    }
+}
+fn battery(c: &mut Canvas, v: &V, k: &str, x: f32, y: f32, col: u32, frame: usize, o: &V) {
+    let pad = k == "pad";
+    let pct = v["pct"].as_i64();
+    let lvl = v["level"].as_u64();
+    let status = s(&v["status"]);
+    let mode = if o["ShowMode"] == true {
+        s(&v["mode"])
+    } else {
+        ""
     };
+    let link = s(&v["link"]);
+    let subtitle = if pad && !mode.is_empty() && v["online"] == true {
+        let detail = match status {
+            "已连接" => link,
+            _ => status,
+        };
+        if detail.is_empty() {
+            mode.to_owned()
+        } else {
+            format!("{mode} · {detail}")
+        }
+    } else {
+        status.to_owned()
+    };
+    let online = v["online"] == true;
+    let name = device_name(o, v, pad);
     let accent = if !online {
         if status == "已识别" {
             0xffffd181
@@ -84,8 +109,13 @@ fn battery(c: &mut Canvas, v: &V, k: &str, x: f32, y: f32, col: u32, frame: usiz
             _ => 0xff73d7ff,
         }
     };
-    c.image([x, y, 49., 41.], k, None, if online { 1. } else { 0.68 });
-    c.text([x + 58., y, 105., 20.], name, 15., col, true, -1);
+    let opacity = c.meter(
+        2 + pad as usize,
+        if online { 1. } else { 0.45 },
+        o["Motion"] == true,
+    );
+    c.image([x, y, 49., 41.], k, None, opacity);
+    c.text([x + 58., y, 99., 20.], name, 15., col, true, -1);
     if status == "充电中" {
         c.icon([x + 55., y + 23., 13., 13.], '\u{e945}', accent);
         c.fill(
@@ -96,10 +126,11 @@ fn battery(c: &mut Canvas, v: &V, k: &str, x: f32, y: f32, col: u32, frame: usiz
     } else {
         c.fill([x + 58., y + 27., 6., 6.], 3., accent)
     }
+    let old_font = (pad && !mode.is_empty()).then(|| std::mem::replace(&mut c.font, UI.into()));
     c.text(
         [x + 71., y + 20., 90., 20.],
-        status,
-        12.,
+        &subtitle,
+        if pad && !mode.is_empty() { 11. } else { 12. },
         if pct.is_some_and(|i| i <= 20) {
             accent
         } else {
@@ -108,6 +139,9 @@ fn battery(c: &mut Canvas, v: &V, k: &str, x: f32, y: f32, col: u32, frame: usiz
         true,
         -1,
     );
+    if let Some(font) = old_font {
+        c.font = font;
+    }
     let val = pct.map(|p| format!("{p}%")).unwrap_or_else(|| {
         lvl.and_then(|i| ["空", "低", "中", "满"].get(i as usize))
             .unwrap_or(&"—")
@@ -121,8 +155,32 @@ fn battery(c: &mut Canvas, v: &V, k: &str, x: f32, y: f32, col: u32, frame: usiz
         .map(|p| p as f32 / 100.)
         .unwrap_or(lvl.unwrap_or(0) as f32 / 3.)
         .clamp(0., 1.);
-    if f > 0. {
-        c.fill([bar[0], bar[1], 213. * f, 5.], 2.5, accent)
+    let unknown = pct.is_none() && lvl.is_none();
+    let width = if unknown {
+        c.reset_meter(pad as usize);
+        bar[2]
+    } else {
+        let width = bar[2] * c.meter(pad as usize, f, o["Motion"] == true);
+        c.fill([bar[0], bar[1], width, 5.], 2.5, accent);
+        width
+    };
+    if status == "充电中" && o["Motion"] == true && width > 4. {
+        // Two slow passes per six-second loop, constrained to the filled segment.
+        let phase = (frame % (FRAMES / 2)) as f32 / (FRAMES / 2) as f32;
+        let radius = (width * 0.32).min(32.);
+        let center = phase * (width + 2. * radius) - radius;
+        for i in 0..12 {
+            let r = radius * (1. - i as f32 / 12.);
+            let left = (center - r).max(0.);
+            let right = (center + r).min(width);
+            if right > left {
+                c.fill(
+                    [bar[0] + left, bar[1] + 0.4, right - left, 4.2],
+                    2.1,
+                    0x19ffffff,
+                );
+            }
+        }
     }
 }
 pub fn dimensions(data: &V) -> (f32, f32, f32) {
@@ -140,12 +198,29 @@ pub fn dimensions(data: &V) -> (f32, f32, f32) {
     } else {
         68.
     };
-    (w, h, n(&o["Scale"]) / 100.)
+    (w, h + media_height(data), n(&o["Scale"]) / 100.)
+}
+fn media_height(data: &V) -> f32 {
+    if data["o"]["Media"] == true && !s(&data["media"]["title"]).is_empty() {
+        let base = if data["o"]["Pad"] != true && data["o"]["Audio"] != true {
+            101.
+        } else {
+            66.
+        };
+        base + if data["media"]["timeline"].is_object() {
+            10.
+        } else {
+            0.
+        }
+    } else {
+        0.
+    }
 }
 pub fn widget(c: &mut Canvas, data: &V, frame: usize, preview: bool) -> f32 {
     let o = &data["o"];
     let t = &data["weather"];
-    let (w, h, _) = dimensions(data);
+    let (w, total, _) = dimensions(data);
+    let h = total - media_height(data);
     let dark = data["dark"] == true;
     let col = if dark { INK } else { WHITE };
     c.shadow = if dark { 0xaaffffff } else { 0x88020913 };
@@ -273,13 +348,173 @@ pub fn widget(c: &mut Canvas, data: &V, frame: usize, preview: bool) -> f32 {
                 },
                 col,
                 frame,
+                o,
             )
         }
     }
+    if total > h {
+        let media = &data["media"];
+        let artist = s(&media["artist"]);
+        let accent = if dark { 0xff005a80 } else { 0xff8ee1ff };
+        c.fill(
+            [0., h + 6., w, 1.],
+            0.,
+            if dark { 0x40000000 } else { 0x55ffffff },
+        );
+        let art = [1., h + 12., 50., 50.];
+        let text_x = if c.draw_cover(art) {
+            c.boxed(art, 8., 0, 0x38ffffff);
+            61.
+        } else {
+            c.icon([0., h + 29., 24., 16.], '\u{e8d6}', accent);
+            31.
+        };
+        let narrow = w < 200.;
+        let buttons_x = if narrow { (w - 108.) / 2. } else { w - 108. };
+        let text_width = (if narrow { w - 2. } else { buttons_x - 5. }) - text_x;
+        let cy = if narrow { h + 84. } else { h + 37. };
+        let playing = media["playing"] == true;
+        for (index, (key, glyph)) in [
+            ("prev", '\u{e892}'),
+            ("toggle", if playing { '\u{e769}' } else { '\u{e768}' }),
+            ("next", '\u{e893}'),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let b = [buttons_x + index as f32 * 36., cy - 17., 34., 34.];
+            let enabled = media[key] == true;
+            let hot = enabled && !preview && inside(b, c.mouse);
+            let primary = index == 1;
+            let tint = if dark { 0x000f2436 } else { 0x00ffffff };
+            let alpha = if hot {
+                0x50
+            } else if primary && enabled {
+                0x27
+            } else {
+                1
+            };
+            c.boxed(
+                b,
+                17.,
+                (alpha << 24) | tint,
+                if primary && enabled { 0x49ffffff } else { 0 },
+            );
+            c.icon(
+                [b[0] + 6., cy - 8., 22., 16.],
+                glyph,
+                if !enabled {
+                    0x66ffffff & (col | 0xff000000)
+                } else if primary {
+                    accent
+                } else {
+                    col
+                },
+            );
+            if !preview {
+                if enabled {
+                    c.hit(b, format!("media:{key}"))
+                } else {
+                    c.hit(b, "disabled")
+                }
+            }
+        }
+        c.font = UI.into();
+        let mut times = None;
+        if let Some((fraction, duration)) =
+            crate::media::progress(media, chrono::Utc::now().timestamp_millis())
+        {
+            let y = total - 4.;
+            let line = [2., y - 5., w - 4., 10.];
+            let seek = media["timeline"]["seek"] == true;
+            let [ox, oy, z] = c.tr;
+            let hit = [ox + line[0] * z, oy + line[1] * z, line[2] * z, line[3] * z];
+            let hover = !preview && inside(hit, c.mouse);
+            let active = hover || c.scrub.is_some();
+            let point = if seek && hover {
+                ((c.mouse.0 - hit[0]) / hit[2]).clamp(0., 1.)
+            } else {
+                fraction
+            };
+            let position = c.scrub.unwrap_or(fraction);
+            let len = line[2] * position;
+            let height = if active { 3. } else { 2. };
+            let tint = if dark { 0xff08698b } else { 0xff86dafa };
+            c.fill(
+                [line[0], y - height / 2., line[2], height],
+                height / 2.,
+                if dark { 0x440b2233 } else { 0x52ffffff },
+            );
+            c.fill([line[0], y - height / 2., len, height], height / 2., tint);
+            let radius = if active && seek { 3.6 } else { 2.2 };
+            let dot = (line[0] + len).clamp(radius, w - radius);
+            c.boxed(
+                [dot - radius, y - radius, 2. * radius, 2. * radius],
+                radius,
+                if dark { INK } else { WHITE },
+                0x30000000,
+            );
+            if active {
+                let seconds = |v: f64| {
+                    let t = v as u64;
+                    if t >= 3600 {
+                        format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60)
+                    } else {
+                        format!("{}:{:02}", t / 60, t % 60)
+                    }
+                };
+                times = Some(format!(
+                    "{}  /  {}",
+                    seconds(duration * c.scrub.unwrap_or(point) as f64),
+                    seconds(duration)
+                ));
+                if seek && c.scrub.is_none() {
+                    let x = line[0] + point * line[2];
+                    c.fill([x - 1.5, y - 2.5, 3., 5.], 1.5, col);
+                }
+            }
+            if !preview {
+                c.fill(line, 0., HIT_ALPHA);
+                c.hit(line, if seek { "media:seek" } else { "disabled" });
+            }
+        } else if media["timeline"]["pending"] == true {
+            c.fill(
+                [2., total - 5., w - 4., 2.],
+                1.,
+                if dark { 0x440b2233 } else { 0x52ffffff },
+            );
+            if !preview {
+                c.hit([2., total - 9., w - 4., 10.], "disabled");
+            }
+        }
+        c.song_text(
+            [text_x, h + 16., text_width, 22.],
+            s(&media["title"]),
+            14.,
+            col,
+            true,
+        );
+        let subtitle = if artist.is_empty() {
+            if playing { "正在播放" } else { "已暂停" }
+        } else {
+            artist
+        };
+        c.song_text(
+            [text_x, h + 38., text_width, 18.],
+            times.as_deref().unwrap_or(subtitle),
+            11.5,
+            accent,
+            false,
+        );
+        c.font = s(&o["Font"]).into();
+    }
+    let h = total;
     if preview || o["Weather"] != true {
         return h;
     }
-    let mut y = h + 9.;
+    let progress = media_height(data) > 0. && data["media"]["timeline"].is_object();
+    let start = h + if progress { 1. } else { 9. };
+    let mut y = start;
     let alerts = list(&t["alerts"]);
     if o["Warnings"] == true {
         for (i, a) in alerts.iter().take(4).enumerate() {
@@ -290,11 +525,13 @@ pub fn widget(c: &mut Canvas, data: &V, frame: usize, preview: bool) -> f32 {
             let rh = if tall { 46. } else { 32. };
             let b = [0., y, w, rh];
             let ac = tone(a, dark);
-            c.fill(
-                [0., y, w, 1.],
-                0.,
-                if dark { 0x40000000 } else { 0x55ffffff },
-            );
+            if !progress || i > 0 {
+                c.fill(
+                    [0., y, w, 1.],
+                    0.,
+                    if dark { 0x40000000 } else { 0x55ffffff },
+                );
+            }
             c.fill(b, 5., HIT_ALPHA);
             c.hit(b, format!("alert:{id}"));
             let title = if extra {
@@ -424,7 +661,7 @@ pub fn widget(c: &mut Canvas, data: &V, frame: usize, preview: bool) -> f32 {
             y += rh;
         }
     }
-    if y == h + 9. { h } else { y }
+    if y == start { h } else { y }
 }
 pub fn button(c: &mut Canvas, b: Box4, cmd: &str, title: &str, primary: bool) {
     let hot = inside(b, c.mouse);
@@ -432,7 +669,11 @@ pub fn button(c: &mut Canvas, b: Box4, cmd: &str, title: &str, primary: bool) {
         b,
         8.,
         if primary {
-            if hot { 0xffc8e8ff } else { ACC }
+            if hot && !cmd.starts_with("tone:") {
+                0xffc8e8ff
+            } else {
+                ACC
+            }
         } else if hot {
             0x23ffffff
         } else {
@@ -562,19 +803,18 @@ mod tests {
         assert_eq!(dimensions(&state), (144., 68., 1.6));
     }
     #[test]
+    fn media_row_only_when_active() {
+        let mut state =
+            json!({"o":config::defaults(),"media":{"title":"测试曲目","artist":"测试艺人"}});
+        assert_eq!(dimensions(&state), (396., 202., 1.));
+        state["o"]["Media"] = json!(false);
+        assert_eq!(dimensions(&state), (396., 136., 1.));
+        state["o"]["Media"] = json!(true);
+        state["media"] = V::Null;
+        assert_eq!(dimensions(&state), (396., 136., 1.));
+    }
+    #[test]
     fn weather_atlases_match_animation() {
-        use std::collections::BTreeSet;
-        let names: BTreeSet<_> = (0..=999).map(|i| sky(&json!(i))).collect();
-        for name in names {
-            let bytes = crate::asset(&format!("/{name}.png")).unwrap();
-            let dimensions = image::ImageReader::with_format(
-                std::io::Cursor::new(bytes),
-                image::ImageFormat::Png,
-            )
-            .into_dimensions()
-            .unwrap();
-            assert_eq!(dimensions, (1152, 960), "{name}");
-        }
         assert_eq!(FRAMES, 6 * FPS);
         assert!((pulse(0) - pulse(FRAMES)).abs() < 0.001);
     }

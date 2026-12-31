@@ -295,10 +295,10 @@ fn bars(m: u8, l: u8) -> i32 {
     i32::from(l.min(full)) * 100 / i32::from(full)
 }
 fn online(pct: Option<i32>, level: Option<u8>, power: bool, charging: bool) -> V {
-    let status = if pct == Some(100) && (power || charging) {
-        "已充满"
-    } else if charging || (power && pct.is_some()) {
+    let status = if charging && pct != Some(100) {
         "充电中"
+    } else if power || charging {
+        "已接电"
     } else {
         "已连接"
     };
@@ -308,25 +308,28 @@ fn decode_hid(b: &[u8]) -> Option<V> {
     if b.len() != 32 || b[0] != 4 || b[15] != 0xec || b[11] > 6 {
         return None;
     }
-    Some(online(
+    let cable = (b[3] == 91 && b[13] <= 1).then_some(b[13] == 1);
+    let mut v = online(
         (b[11] != 6).then(|| bars(b[3], b[11])),
         None,
-        false,
+        cable == Some(true),
         b[11] == 6,
-    ))
+    );
+    v["cable"] = json!(cable);
+    Some(v)
 }
-fn decode_x(b: &[u8]) -> Option<(i32, bool)> {
+fn decode_x(b: &[u8]) -> Option<(i32, Option<bool>)> {
     if b.len() != 64 || b[46..48] != [0xa5, 0x10] || !matches!(b[48], 85 | 91 | 105) {
         return None;
     }
     let raw = b[55];
     if b[48] == 91 && (1..=5).contains(&raw) {
-        return Some((bars(91, raw), b[57] == 1));
+        return Some((bars(91, raw), (b[57] <= 1).then_some(b[57] == 1)));
     }
     (98..=114)
         .contains(&raw)
         .then(|| (raw as i32 - 98) * 100 / 16)
-        .map(|v| (v, false))
+        .map(|v| (v, None))
 }
 // Drain cancelled I/O before releasing the stack buffers or event.
 fn transfer(
@@ -413,7 +416,7 @@ fn hid(path: &str) -> Option<V> {
         None
     }
 }
-fn vendor() -> Option<(i32, bool)> {
+fn vendor() -> Option<(i32, Option<bool>)> {
     unsafe {
         let f = Handle(CreateFileW(
             wide(r"\\.\XboxFilter").as_ptr(),
@@ -541,7 +544,9 @@ fn xbox() -> Option<V> {
         let reading = crate::battery_cache::read().or_else(vendor);
         let (pct, charge) = system_power().unwrap_or_default();
         if let Some((v, power)) = reading {
-            return Some(online(Some(v), None, power, charge));
+            let mut r = online(Some(v), None, power == Some(true), charge);
+            r["cable"] = json!(power);
+            return Some(r);
         }
         let mut b = [0; 2];
         let ok = XInputGetBatteryInformation(slots[0], 0, &mut b) == 0;
@@ -554,10 +559,45 @@ fn xbox() -> Option<V> {
         ))
     }
 }
+// Confirm a dropped sample off the UI thread before replacing a valid bar.
+fn suspect_drop(previous: &V, next: &V) -> bool {
+    let positive = |v: &V| {
+        v["pct"]
+            .as_u64()
+            .or_else(|| v["level"].as_u64())
+            .unwrap_or(0)
+            > 0
+    };
+    positive(previous)
+        && (next["mode"].is_null() || previous["mode"] == next["mode"])
+        && (!positive(next) || previous["pct"].is_number() && !next["pct"].is_number())
+}
+// Retry on the next service cycle. Never carry a percentage across modes.
+#[derive(Default)]
+pub struct PadFilter {
+    missing: Option<Instant>,
+}
+impl PadFilter {
+    pub fn hold(&mut self, previous: &V, next: &V, now: Instant) -> bool {
+        if !suspect_drop(previous, next) {
+            self.missing = None;
+            return false;
+        }
+        let absent = next["status"] == "未连接";
+        let since = self.missing.get_or_insert(now);
+        let limit = if absent || next["pct"] == 0 { 3 } else { 15 };
+        if now.duration_since(*since) < Duration::from_secs(limit) {
+            true
+        } else {
+            self.missing = None;
+            false
+        }
+    }
+}
 pub fn pad() -> V {
     init();
     let (matched, count) = controllers();
-    match matched {
+    let mut value = match matched {
         [false, false] => return json!({"status":"未连接"}),
         [true, false] if count[0] == 1 => {
             let paths: Vec<_> = list("HID")
@@ -573,11 +613,57 @@ pub fn pad() -> V {
         [false, true] if count[1] == 1 => xbox(),
         _ => None,
     }
-    .unwrap_or_else(|| json!({"status":"已识别"}))
+    .unwrap_or_else(|| json!({"status":"已识别"}));
+    value["mode"] = json!(match matched {
+        [true, false] => "DInput",
+        [false, true] => "XInput",
+        _ => "",
+    });
+    value["link"] = json!(match value["cable"].as_bool() {
+        Some(true) => "有线",
+        Some(false) => "2.4G",
+        None => "",
+    });
+    value
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pad_timeout_recovery_and_disconnect() {
+        let mut filter = PadFilter::default();
+        let prev = json!({"mode":"XInput","pct":100});
+        let lost = json!({"mode":"XInput","level":0});
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        assert!(filter.hold(&prev, &lost, at(0)));
+        assert!(filter.hold(&prev, &lost, at(6)));
+        assert!(!filter.hold(&prev, &prev, at(8)));
+        assert!(filter.hold(&prev, &lost, at(15)));
+        assert!(!filter.hold(&prev, &lost, at(30)));
+        let off = json!({"status":"未连接"});
+        assert!(filter.hold(&prev, &off, at(31)));
+        assert!(!filter.hold(&prev, &off, at(34)));
+        let empty = json!({"mode":"XInput","pct":0});
+        assert!(filter.hold(&prev, &empty, at(35)));
+        assert!(!filter.hold(&prev, &empty, at(38)));
+        assert!(filter.hold(&prev, &lost, at(40)));
+        assert!(!filter.hold(&prev, &json!({"mode":"DInput","pct":25}), at(41)));
+    }
+    #[test]
+    fn confirm_only_transient_drops() {
+        let prev = json!({"mode":"XInput","pct":100});
+        for sample in [
+            json!({"status":"未连接"}),
+            json!({"mode":"XInput","pct":0}),
+            json!({"mode":"XInput","level":0}),
+            json!({"mode":"XInput","level":3}),
+        ] {
+            assert!(suspect_drop(&prev, &sample));
+        }
+        assert!(!suspect_drop(&prev, &json!({"mode":"XInput","pct":75})));
+        assert!(!suspect_drop(&prev, &json!({"mode":"DInput","pct":0})));
+    }
     #[test]
     fn xbox_models() {
         let mut v = [0; 64];
@@ -587,13 +673,31 @@ mod tests {
             v[48] = model;
             for raw in 98..=114 {
                 v[55] = raw;
-                assert_eq!(decode_x(&v), Some(((raw as i32 - 98) * 100 / 16, false)))
+                assert_eq!(decode_x(&v), Some(((raw as i32 - 98) * 100 / 16, None)))
             }
         }
         v[48] = 92;
         assert_eq!(decode_x(&v), None);
-        assert_eq!(online(Some(100), None, true, true)["status"], "已充满");
-        assert_eq!(online(Some(75), None, true, false)["status"], "充电中")
+        assert_eq!(online(Some(100), None, true, true)["status"], "已接电");
+        assert_eq!(online(Some(75), None, true, false)["status"], "已接电")
+    }
+    #[test]
+    fn hid_cable_is_not_charge_completion() {
+        let mut b = [0; 32];
+        b[0] = 4;
+        b[15] = 236;
+        b[3] = 91;
+        b[11] = 4;
+        b[13] = 1;
+        let wired = decode_hid(&b).unwrap();
+        assert_eq!(wired["status"], "已接电");
+        assert_eq!(wired["cable"], true);
+        b[13] = 0;
+        let radio = decode_hid(&b).unwrap();
+        assert_eq!(radio["cable"], false);
+        assert_eq!(radio["status"], "已连接");
+        b[3] = 85;
+        assert!(decode_hid(&b).unwrap()["cable"].is_null());
     }
     #[test]
     fn hid_levels() {
@@ -615,7 +719,7 @@ mod tests {
         b[46..49].copy_from_slice(&[165, 16, 91]);
         b[55] = 4;
         b[57] = 1;
-        assert_eq!(decode_x(&b), Some((100, true)));
+        assert_eq!(decode_x(&b), Some((100, Some(true))));
         b[55] = 0;
         assert!(decode_x(&b).is_none());
         assert!(decode_x(&b[..63]).is_none());
@@ -651,8 +755,7 @@ fn controllers() -> ([bool; 2], [usize; 2]) {
     }
     (matched, count)
 }
-#[allow(dead_code)]
-pub fn query_receiver() -> Option<(i32, bool)> {
+pub fn query_receiver() -> Option<(i32, Option<bool>)> {
     let (matched, count) = controllers();
     if matched == [false, true] && count[1] == 1 {
         vendor()
