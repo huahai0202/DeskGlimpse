@@ -2,7 +2,7 @@
 
 适用于 Windows 11 x64。Tao 封装 Win32 窗口和消息循环，Direct2D 软件渲染目标绘制预乘透明度的 BGRA 位图，DirectWrite 负责文字排版。通过 UpdateLayeredWindow 合成透明桌面、预警和设置窗口。文本输入使用 Win32 EDIT。设备图标和天气动画内嵌，运行不依赖浏览器、WebView2 或 .NET。
 
-## 运行和回退
+## 运行
 
 退出正在运行的旧版后，双击本目录的 DeskGlimpse.exe。每个 Windows 登录会话只运行一个实例。新旧版共用单实例锁，重复启动会直接返回。右键组件打开设置或退出，双击刷新，点击同一条预警展开或收起。设置中按 Ctrl+S 保存，按 Esc 撤销预览。新进程带 `--settings` 参数启动时会同时打开设置。
 
@@ -10,19 +10,20 @@
 
 ## 可选的白灯电量服务
 
-主程序按普通用户权限启动。白灯模式下，独立 Windows 服务 `DeskGlimpseBattery` 使用 LocalSystem 权限访问已安装的飞智过滤驱动，启动类型为自动。它每约 3 秒查询一次匹配的手柄，只向 HKLM 的易失性注册表项 `SYSTEM\CurrentControlSet\Services\DeskGlimpseBattery\Live` 写入时间戳、估算百分比和接电标志。同机用户可读这些值。服务不接收客户端命令，不接触天气凭据。停止服务后清除读数，主程序也会忽略超过 9 秒的旧数据，继续尝试原有读取方式。
+主程序按普通用户权限启动。白灯模式下，内置的 Windows 服务 `DeskGlimpseBattery` 使用 LocalSystem 权限访问已安装的飞智过滤驱动，启动类型为自动。它每约 3 秒查询一次匹配的手柄，只向 HKLM 的易失性注册表项 `SYSTEM\CurrentControlSet\Services\DeskGlimpseBattery\Live` 写入时间戳、估算百分比和接电标志。同机用户可读这些值。服务不接收客户端命令，不接触天气凭据。停止服务后清除读数，主程序也会忽略超过 9 秒的旧数据，继续尝试原有读取方式。
 
 桌面和服务共用一个 `DeskGlimpse.exe`。桌面以普通权限登录运行，服务由 Windows 使用 `--battery-service` 参数启动，两个进程隔离运行。直接双击 EXE 只启动桌面。仅使用时间、天气、耳机或手柄蓝灯模式时无需安装服务。
 
-把可信构建的 DeskGlimpse.exe 和 BatteryService.ps1 放在一起，退出正在运行的组件，在该目录打开管理员 PowerShell。
+### 手动配置（可选）
 
-- 首次安装运行 `.\BatteryService.ps1 Install`。
-- 已安装电量服务时（包括 v4.0.0 双文件版），先退出桌面组件，然后从解压目录执行 `.\BatteryService.ps1 Upgrade`。脚本替换程序、更新服务路径并检查启动状态，保留原登录任务。如果服务启动失败，升级脚本会尝试恢复原程序与服务路径。
-- 安装或升级成功后，以普通权限运行 `%ProgramFiles%\DeskGlimpseNative\DeskGlimpse.exe`。安装服务后更新须使用 Upgrade 命令，请勿直接覆盖正在运行的文件。
+已配置同一 EXE 的电脑无需重新注册。首次配置时，先把可信的 `DeskGlimpse.exe` 放入仅管理员可写的 `%ProgramFiles%\DeskGlimpseNative` 目录。不要从下载目录或普通用户可写的路径启动系统服务。确认飞智过滤驱动正在运行后，在管理员 PowerShell 中注册并启动服务。
 
-如果已有指向旧版 Program Files 安装路径的 DeskGlimpse 交互式登录任务，可在安装时追加 `-MigrateLogonTask`。脚本将任务备份为 PreviousTask.xml，保留原有触发器并将任务改为普通权限启动新版。默认安装只设置服务自启。
+```powershell
+New-Service -Name DeskGlimpseBattery -BinaryPathName ('"' + $env:ProgramFiles + '\DeskGlimpseNative\DeskGlimpse.exe" --battery-service') -StartupType Automatic
+Start-Service DeskGlimpseBattery
+```
 
-在管理员 PowerShell 中运行 `.\BatteryService.ps1 Remove` 可停止并删除服务，若有任务备份则恢复原任务。文件和备份保留在安装目录中。安装及移除均不变更驱动或系统 UAC 策略。
+日常从该目录双击同一个 EXE 即可，桌面组件使用普通权限。更新文件前退出桌面组件并停止服务，替换后再启动服务。如需移除服务，在管理员 PowerShell 中依次执行 `Stop-Service DeskGlimpseBattery` 和 `sc.exe delete DeskGlimpseBattery`。服务注册与桌面组件登录自启相互独立。
 
 ## 开发
 

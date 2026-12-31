@@ -4,26 +4,15 @@
 
 <p align="center">
   <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.1.0/DeskGlimpse.exe"><img src="docs/download.svg" width="220" alt="下载单文件版 EXE"></a>
-  &nbsp;
-  <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.1.0/DeskGlimpse-Service-x64.zip"><img src="docs/download-service.svg" width="220" alt="下载含电量服务的完整包 ZIP"></a>
 </p>
 
 <p align="center">
-  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.1.0">v4.1.0 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">安装、迁移与卸载</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
+  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.1.0">v4.1.0 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">运行说明</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
 </p>
 
 **DeskGlimpse** 是一款 Windows 11 透明桌面组件。看时间和天气、查看耳机与手柄的电量，或者直接在桌面切歌。组件可以拖到任意显示器，打开其他应用时留在窗口后面。
 
-**v4.1.0** 使用 Rust、Win32、Direct2D 和 DirectWrite，无需 WebView2 或 .NET。桌面组件与可选的电量服务共用一个 EXE。桌面始终以普通权限运行，服务由 Windows 单独启动。
-
-## 选择下载
-
-| 下载 | 适合谁 | 如何使用 |
-| --- | --- | --- |
-| [单文件版 · DeskGlimpse.exe](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.1.0/DeskGlimpse.exe) | 使用时钟、天气、音乐、蓝牙耳机和手柄 DInput 模式 | 双击运行 |
-| [完整包 · DeskGlimpse-Service-x64.zip](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.1.0/DeskGlimpse-Service-x64.zip) | 使用黑武士 4 的 XInput 电量服务，或升级已有服务 | 解压后使用随附的安装脚本，详见下文 |
-
-**升级提醒**　先右键退出旧组件。只使用单文件版时直接运行新版即可。已安装电量服务的用户请下载 ZIP 并执行 `Upgrade`。程序沿用当前用户的设置和天气凭据。
+**v4.1.0** 使用 Rust、Win32、Direct2D 和 DirectWrite，无需 WebView2 或 .NET。下载后双击 `DeskGlimpse.exe` 即可使用。黑武士 4 的电量服务已集成在同一个文件里。
 
 ## 新版亮点
 
@@ -45,23 +34,11 @@
   <br><sub>原生 Rust 版设置预览，使用模拟数据。</sub>
 </p>
 
-## 可选的独立电量服务
+## 一个程序，两种运行方式
 
-黑武士 4 **蓝灯 DInput** 模式可直接通过 HID 读取。**白灯 XInput** 模式的飞智直读需要已安装并运行的[飞智 Xbox 过滤驱动](tools/README.md)。完整包提供电量服务，驱动需另行准备。
+双击 `DeskGlimpse.exe` 以普通权限显示桌面组件。时钟、天气、音乐、耳机和手柄 DInput 模式都可直接使用。
 
-退出组件，解压完整包，在解压目录打开管理员 PowerShell。根据安装情况选择一条命令。
-
-```powershell
-# 首次安装
-.\BatteryService.ps1 Install
-
-# 已安装服务，包括 v4.0.0
-.\BatteryService.ps1 Upgrade
-```
-
-安装后，以普通权限运行 `%ProgramFiles%\DeskGlimpseNative\DeskGlimpse.exe`。独立服务随系统启动，每约 3 秒查询一次手柄。日常启动主程序无需管理员授权。
-
-**登录时显示组件**　默认安装只设置服务自启。若尚未设置登录任务，按 <kbd>Win</kbd> + <kbd>R</kbd>，输入 `shell:startup`，将主程序快捷方式放入该目录。已有旧版登录任务时，请先阅读[任务迁移和服务移除说明](rust/README.md#可选的白灯电量服务)。
+黑武士 4 的 XInput 电量直读需要[飞智过滤驱动](tools/README.md)。已配置电量服务时，Windows 在开机时用 `--battery-service` 参数启动同一个 EXE。任务管理器中会看到两个同名进程，只有后台服务使用系统权限。详见[电量服务说明](rust/README.md#可选的白灯电量服务)。
 
 ## 配置和风天气
 
@@ -97,7 +74,7 @@
 - 天气数据来自[和风天气](https://www.qweather.com/)。实况默认每 15 分钟刷新，缓存最多保留 45 分钟。高低温和逐小时预报通常每小时刷新。
 - 开启雨强图或降雨提醒后，每 5 分钟检查分钟降水。气象预警独立刷新，默认每 5 分钟检查一次。
 - 城市搜索使用[和风 GeoAPI](https://dev.qweather.com/docs/api/geoapi/city-lookup/)，天气按选定坐标查询，无需系统定位权限。
-- 耳机默认每 15 秒刷新，手柄每 5 秒刷新。桌面组件被遮挡且设置窗口关闭时，主程序暂停轮询设备，独立服务仍按自己的周期读取手柄。
+- 耳机默认每 15 秒刷新，手柄每 5 秒刷新。桌面组件被遮挡且设置窗口关闭时，主程序暂停轮询设备，电量服务仍按自己的周期读取手柄。
 
 </details>
 
@@ -108,7 +85,7 @@
 | 手柄模式 | 读取方式 | 使用说明 |
 | :--- | :--- | :--- |
 | 蓝灯 DInput | 直接读取 HID 设备信息 | 无需安装飞智 Xbox 过滤驱动。若只收到充电码，显示「充电中」和「—」。 |
-| 白灯 XInput | 优先读取独立服务的近期报告，缺失时尝试驱动直读、Windows 和 XInput | 直读依赖[飞智 Xbox 过滤驱动](tools/README.md)。如果只能读取档位，显示空、低、中或满。 |
+| 白灯 XInput | 优先读取电量服务的近期报告，缺失时尝试驱动直读、Windows 和 XInput | 直读依赖[飞智 Xbox 过滤驱动](tools/README.md)。如果只能读取档位，显示空、低、中或满。 |
 
 **为什么绿灯时从 80% 变成了 100%？** 实测黑武士 4 刺客信条联名款（机型 91）亮绿灯时，两种模式都返回 `04`。组件据此换算这款手柄的满电档位。
 
@@ -145,6 +122,6 @@ cargo test --locked --release
 cargo build --locked --release
 ```
 
-构建只生成一个 `DeskGlimpse.exe`，位于 Cargo 目标目录的 `release` 子目录。服务使用同一文件的 `--battery-service` 入口。详见 [Rust 模块说明](rust/README.md#开发)和[服务安装脚本](rust/BatteryService.ps1)。
+构建只生成一个 `DeskGlimpse.exe`，位于 Cargo 目标目录的 `release` 子目录。服务使用同一文件的 `--battery-service` 入口。详见 [Rust 模块说明](rust/README.md#开发)。
 
 手柄通信参考 [Wireless-Device-Battery-Monitor-CN 的 Vader 4 协议说明](https://github.com/fuyue521/Wireless-Device-Battery-Monitor-CN/blob/main/docs/flydigi_vader4.md)。图标外观参考 [vivo TWS 4](https://shop.vivo.com.cn/product/10009469) 和 [黑武士 4 Pro 黑旗联名款](https://furper.com/products/flydigi-vader-4-pro-wireless-gaming-controller)。
