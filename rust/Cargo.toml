@@ -1,7 +1,7 @@
 [package]
 default-run="DeskGlimpse"
 name="deskglimpse"
-version="4.1.0"
+version="4.2.0"
 edition="2024"
 
 [[bin]]
@@ -13,7 +13,7 @@ png="0.18"
 windows-sys={version="0.59",features=["Win32_Foundation","Win32_Storage_Compression"]}
 
 [dependencies]
-windows-sys={version="0.59",features=["Win32_Foundation","Win32_Storage_Compression","Win32_System_Services","Win32_System_SystemInformation"]}
+windows-sys={version="0.59",features=["Win32_Foundation","Win32_Storage_Compression","Win32_System_Threading","Win32_System_ProcessStatus","Win32_System_Services","Win32_System_SystemInformation"]}
 windows-collections="0.2"
 serde_json="1"
 chrono="0.4"
@@ -27,6 +27,7 @@ tao="0.34"
 windows-numerics="0.2"
 image={version="0.25",default-features=false, features=["jpeg","png","bmp"]}
 windows={version="0.61",features=["Win32_Graphics_Direct2D","Win32_Graphics_Direct2D_Common","Win32_Graphics_DirectWrite","Win32_Graphics_Dxgi_Common","Win32_Graphics_Gdi","Win32_UI_Input_KeyboardAndMouse","Win32_System_WinRT","Win32_UI_WindowsAndMessaging","Win32_System_Threading","Win32_Storage_FileSystem","Win32_System_IO","Devices_Enumeration","Devices_Power","Gaming_Input","Media_Control","Storage_Streams","System_Power","Foundation_Collections"]}
+chinese-lunisolar-calendar = "0.2.5"
 [profile.release]
 strip=true
 opt-level="s"

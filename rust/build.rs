@@ -18,14 +18,14 @@ fn atlas(path: &Path) -> Vec<u8> {
         (info.width, info.height, info.color_type, info.bit_depth),
         (1152, 960, png::ColorType::Rgba, png::BitDepth::Eight)
     );
-    for p in data.chunks_exact_mut(4) {
+    for p in data.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
         let a = p[3] as u16;
         for c in &mut p[..3] {
             *c = (*c as u16 * a / 255) as u8
         }
     }
-    let rows = || data.chunks_exact(96 * 4);
+    let rows = || data.as_chunks::<{ 96 * 4 }>().0.iter();
     let unique: BTreeSet<_> = rows().collect();
     let mut row_ids = HashMap::new();
     let mut palette = HashMap::new();
@@ -33,7 +33,7 @@ fn atlas(path: &Path) -> Vec<u8> {
     let mut pixels = Vec::new();
     for (i, row) in unique.into_iter().enumerate() {
         row_ids.insert(row, u16::try_from(i).unwrap());
-        for pixel in row.chunks_exact(4) {
+        for pixel in row.as_chunks::<4>().0 {
             let id = palette.entry(pixel).or_insert_with(|| {
                 let id = u16::try_from(colors.len() / 4).unwrap();
                 colors.extend_from_slice(pixel);

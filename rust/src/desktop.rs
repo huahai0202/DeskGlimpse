@@ -19,7 +19,7 @@ pub struct Rect {
 }
 #[link(name = "user32")]
 unsafe extern "system" {
-    fn SystemParametersInfoW(action: u32, param: u32, p: *mut Rect, flags: u32) -> i32;
+    fn SystemParametersInfoW(action: u32, param: u32, p: *mut std::ffi::c_void, flags: u32) -> i32;
     fn GetWindow(h: H, cmd: u32) -> H;
     fn GetAncestor(h: H, cmd: u32) -> H;
     fn GetShellWindow() -> H;
@@ -31,10 +31,6 @@ unsafe extern "system" {
     fn IsWindowVisible(h: H) -> i32;
     fn IsIconic(h: H) -> i32;
     fn ShowWindow(h: H, n: i32) -> i32;
-    fn CreatePopupMenu() -> H;
-    fn AppendMenuW(menu: H, flags: u32, id: usize, text: *const u16) -> i32;
-    fn TrackPopupMenu(menu: H, flags: u32, x: i32, y: i32, res: i32, h: H, r: usize) -> u32;
-    fn DestroyMenu(menu: H) -> i32;
     fn SetForegroundWindow(h: H) -> i32;
     fn GetSystemMetrics(n: i32) -> i32;
 }
@@ -50,27 +46,49 @@ pub fn single() -> bool {
         h != 0 && GetLastError() != 183
     }
 }
+// Tao converts wheel detents to the user's preferred number of text lines.
+pub fn wheel_lines() -> u32 {
+    let mut lines = 3u32;
+    unsafe {
+        SystemParametersInfoW(0x68, 0, (&raw mut lines).cast(), 0);
+    }
+    lines
+}
 pub fn area() -> Rect {
     unsafe {
         let mut r = Rect::default();
-        if SystemParametersInfoW(48, 0, &mut r, 0) == 0 {
+        if SystemParametersInfoW(48, 0, (&raw mut r).cast(), 0) == 0 {
             r.right = GetSystemMetrics(0);
             r.bottom = GetSystemMetrics(1)
         }
         r
     }
 }
-pub fn menu(w: &Window) -> u32 {
+pub fn position_menu(w: &Window, screens: &[Screen]) {
+    let Some((x, y)) = pointer() else { return };
+    let Some(m) = screens.iter().find(|m| {
+        let a = m.bounds;
+        (a.left..a.right).contains(&x) && (a.top..a.bottom).contains(&y)
+    }) else {
+        return;
+    };
+    let a = m.work;
+    let size = w.outer_size();
+    let (sw, sh) = (size.width as i32, size.height as i32);
+    let (x, y) = clamp_xy(
+        a,
+        sw,
+        sh,
+        if x + sw > a.right { x - sw } else { x },
+        if y + sh > a.bottom { y - sh } else { y },
+    );
     unsafe {
-        let mut p = Point::default();
-        GetCursorPos(&mut p);
-        let m = CreatePopupMenu();
-        AppendMenuW(m, 0, 1, wide("设置").as_ptr());
-        AppendMenuW(m, 0, 2, wide("退出").as_ptr());
+        SetWindowPos(w.hwnd(), -1, x, y, sw, sh, 0x0010);
+    }
+}
+pub fn activate(w: &Window) {
+    unsafe {
         SetForegroundWindow(w.hwnd());
-        let item = TrackPopupMenu(m, 0x4182, p.x, p.y, 0, w.hwnd(), 0);
-        DestroyMenu(m);
-        item
     }
 }
 fn shell() -> H {
@@ -283,24 +301,6 @@ pub fn position(w: &Window, width: f64, height: f64, under: Option<&Window>, m: 
         }
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn negative_screen_and_unplug() {
-        let a = Rect {
-            left: -1920,
-            top: -300,
-            right: 0,
-            bottom: 740,
-        };
-        let mut o = json!({"Anchor":"左下"});
-        assert_eq!(origin(a, 400, 200, 1., &o, false), (-1909, 533));
-        o = json!({"Anchor":"自由","OffsetX":1800,"OffsetY":1000});
-        assert_eq!(origin(a, 400, 200, 1.25, &o, false), (-400, 540));
-        assert_eq!(origin(a, 400, 200, 1., &o, true), (-411, -293));
-    }
-}
 pub fn sync(w: &Window) -> bool {
     unsafe {
         let h = w.hwnd();
@@ -317,15 +317,30 @@ pub fn sync(w: &Window) -> bool {
         }
         let mut r = Rect::default();
         GetWindowRect(h, &mut r);
-        [(5, 5), (1, 2), (9, 2), (1, 8), (9, 8)]
-            .iter()
-            .any(|&(x, y)| {
-                let at = WindowFromPoint(Point {
-                    x: r.left + (r.right - r.left) * x / 10,
-                    y: r.top + (r.bottom - r.top) * y / 10,
-                });
-                at == host || GetAncestor(at, 2) == host || at == h || GetAncestor(at, 2) == h
-            })
+        // Check edges as well as the centre so split windows do not freeze a visible strip.
+        [
+            (5, 5),
+            (1, 1),
+            (9, 1),
+            (1, 9),
+            (9, 9),
+            (5, 0),
+            (0, 5),
+            (10, 5),
+            (5, 10),
+            (0, 0),
+            (10, 10),
+            (10, 0),
+            (0, 10),
+        ]
+        .iter()
+        .any(|&(x, y)| {
+            let at = WindowFromPoint(Point {
+                x: r.left + 2 + (r.right - r.left - 5) * x / 10,
+                y: r.top + 2 + (r.bottom - r.top - 5) * y / 10,
+            });
+            at == host || GetAncestor(at, 2) == host || at == h || GetAncestor(at, 2) == h
+        })
     }
 }
 pub fn light(bounds: Rect, location: Rect) -> bool {
@@ -416,4 +431,23 @@ pub fn fonts() -> BTreeSet<String> {
         }
     }
     names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn negative_screen_and_unplug() {
+        let a = Rect {
+            left: -1920,
+            top: -300,
+            right: 0,
+            bottom: 740,
+        };
+        let mut o = json!({"Anchor":"左下"});
+        assert_eq!(origin(a, 400, 200, 1., &o, false), (-1909, 533));
+        o = json!({"Anchor":"自由","OffsetX":1800,"OffsetY":1000});
+        assert_eq!(origin(a, 400, 200, 1.25, &o, false), (-400, 540));
+        assert_eq!(origin(a, 400, 200, 1., &o, true), (-411, -293));
+    }
 }

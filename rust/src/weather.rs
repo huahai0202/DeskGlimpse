@@ -133,16 +133,14 @@ pub fn places(p: &V, q: &str) -> Res<V> {
     let q = q.trim();
     let parts: Vec<_> = q.split([',', '，']).map(str::trim).collect();
     if parts.len() > 1 {
-        if let [name, a, b] = &parts[..] {
-            if let (Ok(x), Ok(y)) = (a.parse::<f64>(), b.parse::<f64>()) {
-                if !name.is_empty()
-                    && name.chars().count() <= 20
-                    && x.abs() <= 90.
-                    && y.abs() <= 180.
-                {
-                    return Ok(json!([{"name":name,"lat":x,"lon":y,"adm1":"自定义坐标"}]));
-                }
-            }
+        if let [name, a, b] = &parts[..]
+            && let (Ok(x), Ok(y)) = (a.parse::<f64>(), b.parse::<f64>())
+            && !name.is_empty()
+            && name.chars().count() <= 20
+            && x.abs() <= 90.
+            && y.abs() <= 180.
+        {
+            return Ok(json!([{"name":name,"lat":x,"lon":y,"adm1":"自定义坐标"}]));
         }
         return Err("请填写城市名,纬度,经度");
     }
@@ -194,15 +192,15 @@ fn intensity(v: &V, t: i64) -> [Option<f64>; 24] {
     }
     for m in arr(&v["minutely"]) {
         let idx = (stamp(&m["fxTime"]) - t / 300 * 300).div_euclid(300);
-        if let Some(mm) = number(&m["precip"]).filter(|v| (0.0..10000.).contains(v)) {
-            if (0..24).contains(&idx) {
-                rates[idx as usize] = if mm == 0. || m["type"] == "rain" {
-                    Some(mm * 12.)
-                } else if m["type"] == "snow" {
-                    Some(0.)
-                } else {
-                    None
-                }
+        if let Some(mm) = number(&m["precip"]).filter(|v| (0.0..10000.).contains(v))
+            && (0..24).contains(&idx)
+        {
+            rates[idx as usize] = if mm == 0. || m["type"] == "rain" {
+                Some(mm * 12.)
+            } else if m["type"] == "snow" {
+                Some(0.)
+            } else {
+                None
             }
         }
     }
@@ -340,6 +338,55 @@ fn alerts(v: &V, t: i64) -> Vec<V> {
 fn eligible(n: &[String], id: &str, t: i64) -> bool {
     n.len() != 4 || (n[1] != id && !(0..7200).contains(&(t - stamp(&json!(n[2])))))
 }
+pub fn alert_key(a: &V) -> String {
+    json!([a["id"], a["start"], a["rank"], a["title"]]).to_string()
+}
+
+#[derive(Default)]
+pub struct HiddenAlerts(Vec<String>);
+impl HiddenAlerts {
+    pub fn load() -> Self {
+        Self(
+            key()
+                .and_then(|k| k.get_value("HiddenAlertsV1"))
+                .unwrap_or_default(),
+        )
+    }
+    pub fn save(&self) {
+        if let Ok(k) = key() {
+            if self.0.is_empty() {
+                let _ = k.delete_value("HiddenAlertsV1");
+            } else {
+                let _ = k.set_value("HiddenAlertsV1", &self.0);
+            }
+        }
+    }
+    pub fn hide(&mut self, p: &V, id: &str) {
+        let token = format!("{}|{id}", coords(p));
+        if !self.0.contains(&token) {
+            self.0.push(token);
+            self.0.drain(..self.0.len().saturating_sub(128));
+        }
+    }
+    pub fn restore(&mut self, p: &V) {
+        let prefix = format!("{}|", coords(p));
+        self.0.retain(|k| !k.starts_with(&prefix));
+    }
+    pub fn filter(&self, p: &V, w: &mut V) {
+        if self.0.is_empty() {
+            return;
+        }
+        let Some(alerts) = w.get_mut("alerts").and_then(V::as_array_mut) else {
+            return;
+        };
+        let city = coords(p);
+        let count = alerts.len();
+        alerts.retain(|a| !self.0.contains(&format!("{city}|{}", alert_key(a))));
+        if count != alerts.len() {
+            w["hiddenAlerts"] = json!(true);
+        }
+    }
+}
 pub const KINDS: [&str; 5] = ["current", "daily", "hourly", "minutely", "warning"];
 #[derive(Default)]
 pub struct Weather {
@@ -355,27 +402,23 @@ impl Weather {
         let coord = coords(p);
         if let Ok(k) = key() {
             w.drop = k.get_value("DismissedDrop").unwrap_or_default();
-            if let Ok(n) = k.get_value::<Vec<String>, _>("QWeatherRainNotice") {
-                if n.len() == 4
-                    && n[0] == coord
-                    && n[1].len() == 10
-                    && n[1].bytes().all(|b| b.is_ascii_digit())
-                    && n[3].chars().count() <= 100
-                    && (1..=now()).contains(&stamp(&json!(n[2])))
-                {
-                    w.notice = n
-                }
+            if let Ok(n) = k.get_value::<Vec<String>, _>("QWeatherRainNotice")
+                && n.len() == 4
+                && n[0] == coord
+                && n[1].len() == 10
+                && n[1].bytes().all(|b| b.is_ascii_digit())
+                && n[3].chars().count() <= 100
+                && (1..=now()).contains(&stamp(&json!(n[2])))
+            {
+                w.notice = n
             }
-            if !p["ProtectedKey"].is_null() {
-                if let Ok(b) = k.get_raw_value("QWeatherCurrent") {
-                    if let Some(raw) = b.bytes.strip_prefix(format!("{coord}\n").as_bytes()) {
-                        if let Ok(v) = serde_json::from_slice::<V>(raw) {
-                            if fresh(&v, now()) {
-                                w.data.insert("current", v);
-                            }
-                        }
-                    }
-                }
+            if !p["ProtectedKey"].is_null()
+                && let Ok(b) = k.get_raw_value("QWeatherCurrent")
+                && let Some(raw) = b.bytes.strip_prefix(format!("{coord}\n").as_bytes())
+                && let Ok(v) = serde_json::from_slice::<V>(raw)
+                && fresh(&v, now())
+            {
+                w.data.insert("current", v);
             }
         }
         w
@@ -453,28 +496,25 @@ impl Weather {
             }
             if p["Cooling"] == true
                 && self.drop != format!("{}|{}", coords(p), cn(t + 86400, "%Y%m%d"))
+                && let (Some([_, a]), Some([_, b])) = (range(daily, t), range(daily, t + 86400))
+                && a - b >= p["CoolingDegrees"].as_i64().unwrap_or(5)
             {
-                if let (Some([_, a]), Some([_, b])) = (range(daily, t), range(daily, t + 86400)) {
-                    if a - b >= p["CoolingDegrees"].as_i64().unwrap_or(5) {
-                        result["drop"] =
-                            json!(format!("明日降温 {}°C    最高温 {a}° → {b}°", a - b))
-                    }
-                }
+                result["drop"] = json!(format!("明日降温 {}°C    最高温 {a}° → {b}°", a - b))
             }
             let m = get("minutely");
             if p["RainChart"] == true {
                 result["rates"] = json!(intensity(m, t));
                 result["ticks"] = json!([0, 3600, 7200].map(|d| cn(t / 300 * 300 + d, "%H:%M")))
             }
-            if persist && p["Alerts"] == true && p["Weather"] == true {
-                if let Some((id, msg)) =
+            if persist
+                && p["Alerts"] == true
+                && p["Weather"] == true
+                && let Some((id, msg)) =
                     rain(get("hourly"), m, t, p["Threshold"].as_i64().unwrap_or(60))
-                {
-                    if eligible(&self.notice, &id, t) {
-                        self.notice = vec![coords(p), id, cn_utc(t), msg];
-                        self.store()
-                    }
-                }
+                && eligible(&self.notice, &id, t)
+            {
+                self.notice = vec![coords(p), id, cn_utc(t), msg];
+                self.store()
             }
         }
         if p["Alerts"] == true && self.notice.len() == 4 && self.notice[3] != "-" {
@@ -518,6 +558,33 @@ mod tests {
         assert_eq!(v["range"], json!([-4, 12]));
         assert!(v["drop"].as_str().unwrap().contains("5°C"));
         assert!(w.view(&p, t + 2700, false)["degrees"].is_null())
+    }
+    #[test]
+    fn manual_alert_removal() {
+        let city = json!({"Lat":31.});
+        let other = json!({"Lat":32.});
+        let mut hidden = HiddenAlerts::default();
+        let original =
+            json!({"alerts":[{"id":"a","start":1,"rank":1},{"id":"b","start":1,"rank":1}]});
+        hidden.hide(&city, &alert_key(&original["alerts"][0]));
+        for _ in 0..2 {
+            let mut w = original.clone();
+            hidden.filter(&city, &mut w);
+            assert_eq!(w["alerts"], json!([original["alerts"][1]]));
+            assert_eq!(w["hiddenAlerts"], true);
+        }
+        let mut w = original.clone();
+        hidden.filter(&other, &mut w);
+        assert_eq!(w, original);
+        for field in ["start", "rank"] {
+            let mut w = original.clone();
+            w["alerts"][0][field] = json!(2);
+            hidden.filter(&city, &mut w);
+            assert_eq!(w["alerts"].as_array().unwrap().len(), 2);
+        }
+        hidden.restore(&city);
+        hidden.filter(&city, &mut w);
+        assert_eq!(w, original);
     }
     #[test]
     fn warning_expiry() {

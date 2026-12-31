@@ -64,7 +64,12 @@ impl Atlas {
                 let start = word(&self.data[i..]) * SIDE * 2;
                 let src = rows.get(start..start + SIDE * 2)?;
                 let line = &mut self.frame[y * SIDE * 4..(y + 1) * SIDE * 4];
-                for (pixel, id) in line.chunks_exact_mut(4).zip(src.chunks_exact(2)) {
+                for (pixel, id) in line
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(src.as_chunks::<2>().0)
+                {
                     let offset = word(id) * 4;
                     pixel.copy_from_slice(colors.get(offset..offset + 4)?);
                 }
@@ -87,13 +92,20 @@ mod tests {
             let original = image::open(&path).unwrap().into_rgba8();
             let mut atlas = super::Atlas::load(crate::asset(&format!("/{name}")).unwrap()).unwrap();
             for i in 0..super::FRAMES {
-                for (j, dst) in atlas.frame(i).unwrap().chunks_exact(4).enumerate() {
+                for (j, dst) in atlas
+                    .frame(i)
+                    .unwrap()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .enumerate()
+                {
                     let src = original.get_pixel(
                         ((i % 12) * 96 + j % 96) as u32,
                         ((i / 12) * 96 + j / 96) as u32,
                     );
                     let mul = |k: usize| (src[k] as u16 * src[3] as u16 / 255) as u8;
-                    assert_eq!([mul(2), mul(1), mul(0), src[3]], dst, "{name}");
+                    assert_eq!([mul(2), mul(1), mul(0), src[3]], *dst, "{name}");
                 }
             }
             assert!(atlas.frame(super::FRAMES).is_none());

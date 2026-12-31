@@ -42,6 +42,10 @@ unsafe extern "system" {
     fn RemoveWindowSubclass(hwnd: HWND, proc: StyleProc, id: usize) -> i32;
     fn DefSubclassProc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT;
 }
+static DEVICES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn devices_changed() -> bool {
+    DEVICES.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
 unsafe extern "system" fn keep_layer(
     h: HWND,
     msg: u32,
@@ -51,6 +55,9 @@ unsafe extern "system" fn keep_layer(
     _: usize,
 ) -> LRESULT {
     unsafe {
+        if msg == WM_DEVICECHANGE && matches!(w.0, 7 | 0x8000 | 0x8004) {
+            DEVICES.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         if msg == WM_NCDESTROY {
             let _ = RemoveWindowSubclass(h, keep_layer, id);
         }
@@ -61,7 +68,7 @@ unsafe extern "system" fn keep_layer(
         result
     }
 }
-pub fn stable_settings(w: &Window) {
+pub fn watch_window(w: &Window) {
     unsafe {
         let _ = SetWindowSubclass(hwnd(w), keep_layer, 1, 0);
     }
@@ -92,8 +99,6 @@ struct Dib {
     bmp: HBITMAP,
     old: HGDIOBJ,
     size: SIZE,
-    #[cfg(debug_assertions)]
-    ptr: *mut u8,
 }
 impl Dib {
     fn new(width: i32, height: i32) -> Result<Self> {
@@ -122,8 +127,6 @@ impl Dib {
                     cx: width,
                     cy: height,
                 },
-                #[cfg(debug_assertions)]
-                ptr: ptr.cast(),
             })
         }
     }
@@ -150,16 +153,35 @@ struct Meter {
     start: std::time::Instant,
 }
 impl Meter {
-    fn value(&self) -> f32 {
-        let t = (self.start.elapsed().as_secs_f32() / 0.32).min(1.);
+    fn value(&self, speed: f32) -> f32 {
+        let t = (self.start.elapsed().as_secs_f32() * speed / 0.32).min(1.);
         self.to + (self.from - self.to) * (1. - t).powi(3)
     }
 }
+
+struct Label {
+    old: String,
+    current: String,
+    since: std::time::Instant,
+}
 pub struct Canvas {
-    meters: [Option<Meter>; 4],
+    pub removed: Option<(usize, std::time::Instant)>,
+    pub partial: bool,
+    pub zoom: f32,
+    pub speed: f32,
+    pub motion: bool,
+    pub lyrics: crate::lyrics::Lines,
+    labels: HashMap<usize, Label>,
+    old_cover: Option<ID2D1Bitmap>,
+    fade: std::time::Instant,
+
+    meters: [Option<Meter>; 10],
     pub transitioning: bool,
 
-    target: ID2D1DCRenderTarget,
+    dc_target: ID2D1DCRenderTarget,
+    target: ID2D1RenderTarget,
+    pages: std::collections::VecDeque<(chrono::NaiveDate, ID2D1Bitmap)>,
+    page_font: String,
     brush: ID2D1SolidColorBrush,
     write: IDWriteFactory,
     layouts: HashMap<(String, String, i32, i32, bool, bool), IDWriteTextLayout>,
@@ -199,18 +221,30 @@ impl Canvas {
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let brush = target.CreateSolidColorBrush(&color(WHITE), None)?;
             Ok(Self {
-                target,
+                target: (*target).clone(),
+                dc_target: target,
+                pages: Default::default(),
+                page_font: String::new(),
                 write,
                 brush,
                 layouts: HashMap::new(),
                 bitmaps: HashMap::new(),
-                meters: [None, None, None, None],
+                meters: [None; 10],
+                removed: None,
+                partial: false,
                 transitioning: false,
                 atlas: None,
                 opacity: 255,
                 dib: None,
                 client: RECT::default(),
                 cover: None,
+                zoom: 1.,
+                speed: 1.,
+                motion: true,
+                lyrics: Default::default(),
+                labels: HashMap::new(),
+                old_cover: None,
+                fade: std::time::Instant::now(),
                 w: 0.,
                 h: 0.,
                 dpi: 1.,
@@ -235,12 +269,16 @@ impl Canvas {
         });
         if !motion || entry.to != target {
             *entry = Meter {
-                from: if motion { entry.value() } else { target },
+                from: if motion {
+                    entry.value(self.speed)
+                } else {
+                    target
+                },
                 to: target,
                 start: std::time::Instant::now(),
             };
         }
-        let value = entry.value();
+        let value = entry.value(self.speed);
         self.transitioning |= (value - target).abs() > 0.0002;
         value
     }
@@ -269,12 +307,19 @@ impl Canvas {
                 right: origin.x + x,
                 bottom: origin.y + y,
             };
+            self.partial &=
+                self.dpi == w.scale_factor() as f32 && self.client == client && self.dib.is_some();
+            if self.dpi != w.scale_factor() as f32 {
+                self.pages.clear();
+            }
             self.dpi = w.scale_factor() as f32;
             self.w = x as f32 / self.dpi;
             self.h = y as f32 / self.dpi;
-            self.tr = [0., 0., 1.];
+            if !self.partial {
+                self.tr = [0., 0., 1.];
+                self.hits.clear();
+            }
             self.shadow = 0;
-            self.hits.clear();
             self.font = UI.into();
             self.clip_y = (0., self.h);
             if self.layouts.len() > 240 {
@@ -287,13 +332,16 @@ impl Canvas {
                     .is_some_and(|d| d.size.cx == width && d.size.cy == height)
             {
                 let d = Dib::new(width, height)?;
-                self.target.BindDC(d.dc, &client)?;
+                self.pages.clear();
+                self.dc_target.BindDC(d.dc, &client)?;
                 self.client = client;
                 self.dib = Some(d);
             }
             self.target.SetDpi(96. * self.dpi, 96. * self.dpi);
             self.target.BeginDraw();
-            self.target.Clear(Some(&color(0)));
+            if !self.partial {
+                self.target.Clear(Some(&color(0)));
+            }
             Ok(())
         }
     }
@@ -324,30 +372,6 @@ impl Canvas {
             )
         }
     }
-    #[cfg(debug_assertions)]
-    pub fn snapshot(&self, path: &str) {
-        let d = self.dib.as_ref().unwrap();
-        let mut px =
-            unsafe { std::slice::from_raw_parts(d.ptr, (d.size.cx * d.size.cy * 4) as usize) }
-                .to_vec();
-        for b in px.chunks_exact_mut(4) {
-            b.swap(0, 2);
-            let a = b[3] as u32;
-            if a > 0 {
-                for v in &mut b[..3] {
-                    *v = ((*v as u32 * 255 / a).min(255)) as u8
-                }
-            }
-        }
-        image::save_buffer(
-            path,
-            &px,
-            d.size.cx as _,
-            d.size.cy as _,
-            image::ColorType::Rgba8,
-        )
-        .unwrap();
-    }
     fn rect(&self, [x, y, w, h]: Box4) -> D2D_RECT_F {
         let [a, b, z] = self.tr;
         D2D_RECT_F {
@@ -356,6 +380,61 @@ impl Canvas {
             right: a + (x + w) * z,
             bottom: b + (y + h) * z,
         }
+    }
+    pub fn erase(&self) {
+        unsafe {
+            self.target.Clear(Some(&color(0)));
+        }
+    }
+    pub fn clear_pages(&mut self) {
+        self.pages.clear();
+    }
+    // The two moving grids share the main render target's DPI and resources.
+    // Never keep a bitmap across a canvas replacement or a completed slide.
+    pub fn slide_page(
+        &mut self,
+        day: chrono::NaiveDate,
+        dy: f32,
+        draw: impl FnOnce(&mut Self),
+    ) -> Result<()> {
+        if self.page_font != self.font {
+            self.clear_pages();
+            self.page_font.clone_from(&self.font);
+        }
+        unsafe {
+            let bitmap = if let Some((_, b)) = self.pages.iter().find(|(date, _)| *date == day) {
+                b.clone()
+            } else {
+                let layer = self.target.CreateCompatibleRenderTarget(
+                    None,
+                    None,
+                    None,
+                    D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+                )?;
+                layer.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                layer.BeginDraw();
+                layer.Clear(Some(&color(0)));
+                let original = std::mem::replace(&mut self.target, (*layer).clone());
+                draw(self);
+                self.target = original;
+                layer.EndDraw(None, None)?;
+                let b = layer.GetBitmap()?;
+                if self.pages.len() == 2 {
+                    self.pages.pop_front();
+                }
+                self.pages.push_back((day, b.clone()));
+                b
+            };
+            let y = (dy * self.dpi).round() / self.dpi;
+            self.target.DrawBitmap(
+                &bitmap,
+                Some(&self.rect([0., y, self.w, self.h])),
+                1.,
+                D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                None,
+            );
+        }
+        Ok(())
     }
     pub fn clip(&mut self, b: Box4) {
         let r = self.rect(b);
@@ -371,6 +450,15 @@ impl Canvas {
     }
     pub fn fill(&self, b: Box4, r: f32, v: u32) {
         self.boxed(b, r, v, 0)
+    }
+    pub fn input_surface(&self, b: Box4) {
+        let hot = inside(b, self.mouse);
+        self.boxed(
+            b,
+            8.,
+            if hot { 0x9223364b } else { 0x630d1928 },
+            if hot { 0xb3a8d9ff } else { 0x40b7d6ef },
+        );
     }
     pub fn boxed(&self, b: Box4, r: f32, v: u32, edge: u32) {
         if b[2] <= 0. || b[3] <= 0. {
@@ -468,6 +556,127 @@ impl Canvas {
             (layout.clone(), m)
         }
     }
+    pub fn rolling(&mut self, id: usize, b: Box4, text: &str, size: f32, col: u32, align: i32) {
+        let now = std::time::Instant::now();
+        let label = self.labels.entry(id).or_insert_with(|| Label {
+            current: text.into(),
+            old: String::new(),
+            since: now,
+        });
+        if label.current != text {
+            label.old = std::mem::replace(&mut label.current, text.into());
+            label.since = now;
+        }
+        let age = label.since.elapsed().as_secs_f32();
+        let t = if self.motion && !label.old.is_empty() {
+            (age * self.speed / 0.26).min(1.)
+        } else {
+            1.
+        };
+        let old = if t < 1. {
+            Some(label.old.clone())
+        } else {
+            label.old.clear();
+            None
+        };
+        let z = self.tr[2];
+        let width = if id == 4 {
+            self.layout(text, size * z, 4096., true, false).1.width / z + 1.
+        } else {
+            0.
+        };
+        let overflow = width - b[2];
+        if t >= 1. && (overflow <= 1. || !self.motion) {
+            if id == 4 {
+                self.song_text(b, text, size, col, true)
+            } else {
+                self.text(b, text, size, col, true, align)
+            }
+            return;
+        }
+        let clip = self.clip_y;
+        self.clip(b);
+        let shadow = self.shadow;
+        let alpha = |v: u32, k: f32| (v & 0xffffff) | ((((v >> 24) as f32 * k) as u32) << 24);
+        let mut r = b;
+        if let Some(old) = old {
+            self.transitioning = true;
+            r[1] -= t * 9.;
+            self.shadow = alpha(shadow, 1. - t);
+            self.text(r, &old, size, alpha(col, 1. - t), true, align);
+            r[1] = b[1] + (1. - t) * 9.;
+        }
+        if overflow > 1. {
+            let span = overflow / (20. * self.speed);
+            let phase = age % (2. * span + 4.);
+            let f = if phase < span + 2. {
+                (phase - 2.) / span
+            } else {
+                (2. * span + 4. - phase) / span
+            };
+            r[0] -= overflow * f.clamp(0., 1.);
+            r[2] = width;
+        }
+        self.shadow = alpha(shadow, t);
+        self.text(r, text, size, alpha(col, t), true, align);
+        self.shadow = shadow;
+        self.pop();
+        self.clip_y = clip;
+    }
+    // Measure the actual glyph boundaries rather than assuming uniform character widths.
+    pub fn lyric_line(
+        &mut self,
+        b: Box4,
+        line: &crate::lyrics::Line,
+        col: u32,
+        accent: u32,
+        opacity: f32,
+        highlight: Option<(u32, u32, f32)>,
+    ) {
+        if line.text.is_empty() || opacity <= 0. {
+            return;
+        }
+        let z = self.tr[2];
+        let size = 13.5;
+        let (_, metrics) = self.layout(&line.text, size * z, 4096., true, false);
+        let size = if metrics.width > b[2] * z {
+            (size * b[2] * z / metrics.width).max(10.)
+        } else {
+            size
+        };
+        let (layout, m) = self.layout(&line.text, size * z, 4096., true, false);
+        let width = m.width / z;
+        let edge = |p: u32| {
+            if p == 0 {
+                return 0.;
+            }
+            if p as usize >= line.text.encode_utf16().count() {
+                return width;
+            }
+            let (mut x, mut y, mut hit) = (0., 0., DWRITE_HIT_TEST_METRICS::default());
+            unsafe {
+                let _ = layout.HitTestTextPosition(p, false, &mut x, &mut y, &mut hit);
+            }
+            (x / z).clamp(0., width)
+        };
+        let cut = highlight
+            .map(|(a, b, t)| edge(a) * (1. - t) + edge(b) * t)
+            .unwrap_or(0.);
+        let x = b[0] + (b[2] - width).max(0.) / 2.
+            - (cut - b[2] * 0.63).clamp(0., (width - b[2]).max(0.));
+        let rect = [x, b[1], width + 1., b[3]];
+        let shadow = self.shadow;
+        let fade = |c: u32| (c & 0xffffff) | ((((c >> 24) as f32 * opacity) as u32) << 24);
+        self.shadow = fade(shadow);
+        self.text(rect, &line.text, size, fade(col), true, -1);
+        if cut > 0. {
+            self.shadow = 0;
+            self.clip([x, b[1], cut, b[3]]);
+            self.text(rect, &line.text, size, fade(accent), true, -1);
+            self.pop();
+        }
+        self.shadow = shadow;
+    }
     pub fn song_text(&mut self, b: Box4, text: &str, size: f32, col: u32, bold: bool) {
         let z = self.tr[2];
         let fits = |c: &mut Self, s: &str| {
@@ -543,9 +752,7 @@ impl Canvas {
     }
     pub fn wrap(
         &mut self,
-        x: f32,
-        y: f32,
-        width: f32,
+        [x, y, width]: [f32; 3],
         s: &str,
         size: f32,
         col: u32,
@@ -585,9 +792,17 @@ impl Canvas {
         self.text(b, &glyph.to_string(), b[3].min(16.), col, false, 0);
         self.font = f;
     }
+    pub fn forget_track(&mut self) {
+        self.old_cover = None;
+        self.cover = None;
+        self.labels.remove(&4);
+    }
     pub fn set_cover(&mut self, pixels: Option<&crate::media::Cover>) {
         let Some(pixels) = pixels else {
-            self.cover = None;
+            if let Some((_, bitmap)) = self.cover.take() {
+                self.old_cover = Some(bitmap);
+                self.fade = std::time::Instant::now();
+            }
             return;
         };
         if self
@@ -598,7 +813,9 @@ impl Canvas {
             return;
         }
         use crate::media::SIDE;
-        self.cover = None;
+        if let Some((_, bitmap)) = self.cover.take() {
+            self.old_cover = Some(bitmap);
+        }
         if pixels.len() != (SIDE * SIDE * 4) as usize {
             return;
         }
@@ -618,18 +835,40 @@ impl Canvas {
                 },
             )
         } {
+            self.fade = std::time::Instant::now();
             self.cover = Some((pixels.clone(), bitmap));
         }
     }
-    pub fn draw_cover(&self, b: Box4) -> bool {
-        let Some((_, bitmap)) = &self.cover else {
-            return false;
+    pub fn draw_cover(&mut self, b: Box4) -> bool {
+        let t = if self.motion {
+            (self.fade.elapsed().as_secs_f32() * self.speed / 0.32).min(1.)
+        } else {
+            1.
         };
+        if t >= 1. {
+            self.old_cover = None;
+        }
+        if let Some(old) = &self.old_cover {
+            self.transitioning = true;
+            unsafe {
+                self.target.DrawBitmap(
+                    old,
+                    Some(&self.rect(b)),
+                    1. - t,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
+        }
+        let Some((_, bitmap)) = &self.cover else {
+            return self.old_cover.is_some();
+        };
+        self.transitioning |= t < 1.;
         unsafe {
             self.target.DrawBitmap(
                 bitmap,
                 Some(&self.rect(b)),
-                1.,
+                t,
                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                 None,
             );
@@ -638,7 +877,10 @@ impl Canvas {
     }
     pub fn trim(&mut self, all: bool) {
         if all {
+            self.lyrics = Default::default();
             self.cover = None;
+            self.old_cover = None;
+            self.labels.clear();
         }
         self.atlas = None;
         self.bitmaps
@@ -663,11 +905,10 @@ impl Canvas {
                 let Some(bytes) = asset(&format!("/{name}.png")) else {
                     return;
                 };
-                let mut img = if frame.is_some() {
+                let mut img = if let Some(idx) = frame {
                     let Some(mut atlas) = crate::atlas::Atlas::load(bytes) else {
                         return;
                     };
-                    let idx = frame.unwrap();
                     let Some(raw) = atlas.frame(idx) else { return };
                     let Some(img) = image::RgbaImage::from_raw(96, 96, raw.to_vec()) else {
                         return;
@@ -728,17 +969,18 @@ impl Canvas {
             }
             let bmp = &self.bitmaps[name].1;
             let size = bmp.GetSize();
-            if let (Some(idx), Some((key, atlas, prev))) = (frame, self.atlas.as_mut()) {
-                if key == name && *prev != idx {
-                    let Some(raw) = atlas.frame(idx) else { return };
-                    if bmp
-                        .CopyFromMemory(None, raw.as_ptr().cast(), 96 * 4)
-                        .is_err()
-                    {
-                        return;
-                    }
-                    *prev = idx;
+            if let (Some(idx), Some((key, atlas, prev))) = (frame, self.atlas.as_mut())
+                && key == name
+                && *prev != idx
+            {
+                let Some(raw) = atlas.frame(idx) else { return };
+                if bmp
+                    .CopyFromMemory(None, raw.as_ptr().cast(), 96 * 4)
+                    .is_err()
+                {
+                    return;
                 }
+                *prev = idx;
             }
             let (sw, sh, left, top) = (size.width, size.height, 0., 0.);
             let scale = if frame.is_some() {

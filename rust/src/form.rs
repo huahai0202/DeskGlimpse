@@ -8,58 +8,152 @@ use windows::{
     },
     core::{PCWSTR, w},
 };
-pub struct Edit(HWND, String, HFONT);
+// The desktop and settings are layered windows. Host a real EDIT in an owned
+// popup so IME, selection, password masking and the native caret still work.
+const INPUT_CLASS: PCWSTR = w!("DeskGlimpse.Input");
+const INPUT_BG: COLORREF = COLORREF(0x0036271a);
+const INPUT_TEXT: COLORREF = COLORREF(0x00fffaf7);
+const INPUT_EDGE: COLORREF = COLORREF(0x00f7c488);
+
+unsafe extern "system" fn input_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_ERASEBKGND => LRESULT(1),
+            WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
+                let dc = HDC(wp.0 as _);
+                SetTextColor(dc, INPUT_TEXT);
+                SetBkColor(dc, INPUT_BG);
+                SetDCBrushColor(dc, INPUT_BG);
+                LRESULT(GetStockObject(DC_BRUSH).0 as _)
+            }
+            WM_PAINT | WM_PRINTCLIENT => {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = if msg == WM_PAINT {
+                    BeginPaint(h, &mut ps)
+                } else {
+                    HDC(wp.0 as _)
+                };
+                let mut rect = RECT::default();
+                let _ = GetClientRect(h, &mut rect);
+                let brush = HBRUSH(GetStockObject(DC_BRUSH).0);
+                SetDCBrushColor(dc, INPUT_BG);
+                FillRect(dc, &rect, brush);
+                let region = CreateRectRgn(0, 0, 0, 0);
+                if !region.0.is_null() {
+                    if GetWindowRgn(h, region) != RGN_ERROR {
+                        SetDCBrushColor(dc, INPUT_EDGE);
+                        let border = GetWindowLongPtrW(h, GWLP_USERDATA).max(1) as i32;
+                        let _ = FrameRgn(dc, region, brush, border, border);
+                    }
+                    let _ = DeleteObject(region.into());
+                }
+                if msg == WM_PAINT {
+                    let _ = EndPaint(h, &ps);
+                }
+                LRESULT(0)
+            }
+            WM_SETFOCUS | WM_LBUTTONDOWN => {
+                if let Ok(child) = GetWindow(h, GW_CHILD) {
+                    let _ = SetFocus(Some(child));
+                }
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                // Route Alt+F4 through the same cancellation path as Escape.
+                if let Ok(child) = GetWindow(h, GW_CHILD) {
+                    let _ = PostMessageW(Some(child), WM_KEYDOWN, WPARAM(27), LPARAM(0));
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(h, msg, wp, lp),
+        }
+    }
+}
+pub struct Edit {
+    host: HWND,
+    control: HWND,
+    key: String,
+    font: HFONT,
+}
 impl Drop for Edit {
     fn drop(&mut self) {
         unsafe {
-            let _ = DestroyWindow(self.0);
-            let _ = DeleteObject(self.2.into());
+            let _ = DestroyWindow(self.host);
+            let _ = DeleteObject(self.font.into());
         }
     }
 }
 impl Edit {
-    pub fn numeric(&self) -> Option<&str> {
-        (bounds(&self.1).1 != 0).then_some(&self.1)
+    pub fn focused(&self) -> bool {
+        unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() == self.control }
     }
-    fn open(win: &Window, b: Box4, k: &str, v: &str) -> Option<Self> {
+    pub fn numeric(&self) -> Option<&str> {
+        (bounds(&self.key).1 != 0).then_some(&self.key)
+    }
+    fn open(win: &Window, b: Box4, k: &str, v: &str, family: &str) -> Option<Self> {
         unsafe {
+            let owner = hwnd(win);
+            let instance = HINSTANCE(GetWindowLongPtrW(owner, GWLP_HINSTANCE) as _);
+            static REGISTER: std::sync::Once = std::sync::Once::new();
+            REGISTER.call_once(|| {
+                RegisterClassW(&WNDCLASSW {
+                    hInstance: instance,
+                    lpfnWndProc: Some(input_proc),
+                    lpszClassName: INPUT_CLASS,
+                    hCursor: LoadCursorW(None, IDC_IBEAM).unwrap_or_default(),
+                    ..Default::default()
+                });
+            });
             let z = win.scale_factor() as f32;
+            let px = |n: f32| (n * z).round() as i32;
             let mut p = POINT {
-                x: (b[0] * z) as _,
-                y: (b[1] * z) as _,
+                x: px(b[0]),
+                y: px(b[1]),
             };
-            let _ = ClientToScreen(hwnd(win), &mut p);
-            let style = WS_POPUP
-                | WS_BORDER
-                | WINDOW_STYLE(
-                    (ES_AUTOHSCROLL
-                        | match k {
-                            "key" => ES_PASSWORD,
-                            "host" | "query" | "AudioName" | "PadName" => 0,
-                            _ => ES_NUMBER,
-                        }) as u32,
-                );
-            let h = CreateWindowExW(
+            let (width, height) = (px(b[0] + b[2]) - p.x, (px(b[1] + b[3]) - p.y).max(px(28.)));
+            let _ = ClientToScreen(owner, &mut p);
+            let host = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
-                w!("EDIT"),
-                PCWSTR(wide(v).as_ptr()),
-                style,
+                INPUT_CLASS,
+                None,
+                WS_POPUP | WS_CLIPCHILDREN,
                 p.x,
                 p.y,
-                (b[2] * z) as _,
-                (b[3] * z) as _,
-                Some(hwnd(win)),
+                width,
+                height,
+                Some(owner),
                 None,
-                None,
+                Some(instance),
                 None,
             )
             .ok()?;
-            let font = CreateFontW(
-                (-17. * z) as _,
+            let mut edit = Self {
+                host,
+                control: HWND::default(),
+                key: k.into(),
+                font: HFONT::default(),
+            };
+            SetWindowLongPtrW(host, GWLP_USERDATA, px(1.).max(1) as isize);
+            let diameter = px(16.).min(height);
+            let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
+            if !region.0.is_null() && SetWindowRgn(host, Some(region), false) == 0 {
+                let _ = DeleteObject(region.into());
+            }
+            let numeric = bounds(k).1 != 0;
+            let flags = if numeric {
+                ES_NUMBER | ES_CENTER
+            } else if k == "key" {
+                ES_PASSWORD
+            } else {
+                0
+            };
+            let pad = px(if numeric { 4. } else { 10. });
+            edit.font = CreateFontW(
+                -px(13.5),
                 0,
                 0,
                 0,
-                400,
+                if numeric { 600 } else { 400 },
                 0,
                 0,
                 0,
@@ -68,31 +162,59 @@ impl Edit {
                 CLIP_DEFAULT_PRECIS,
                 CLEARTYPE_QUALITY,
                 0,
-                w!("Microsoft YaHei UI"),
+                PCWSTR(wide(family).as_ptr()),
             );
-            let _ = SendMessageW(h, WM_SETFONT, Some(WPARAM(font.0 as _)), Some(LPARAM(1)));
+            let dc = GetDC(Some(host));
+            let old = SelectObject(dc, edit.font.into());
+            let mut metrics = TEXTMETRICW::default();
+            let _ = GetTextMetricsW(dc, &mut metrics);
+            SelectObject(dc, old);
+            ReleaseDC(Some(host), dc);
+            let line = (metrics.tmHeight + 2).max(px(17.)).min(height - 4);
+            let h = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("EDIT"),
+                PCWSTR(wide(v).as_ptr()),
+                WS_CHILD | WS_VISIBLE | WINDOW_STYLE((ES_AUTOHSCROLL | flags) as u32),
+                pad,
+                (height - line) / 2,
+                (width - pad * 2).max(1),
+                line,
+                Some(host),
+                None,
+                Some(instance),
+                None,
+            )
+            .ok()?;
+            edit.control = h;
+            let _ = SendMessageW(h, WM_SETFONT, Some(WPARAM(edit.font.0 as _)), None);
+            let _ = SendMessageW(h, 0xd3, Some(WPARAM(3)), Some(LPARAM(0))); // EM_SETMARGINS
             let _ = SendMessageW(
                 h,
                 0xc5,
                 Some(WPARAM(match k {
                     "key" => 256,
-                    "host" => 262,
+                    "host" | "MusicDir" => 262,
                     "query" => 72,
+                    "memo" => 80,
                     "AudioName" | "PadName" => 20,
                     _ => 4,
                 })),
                 None,
             );
-            let _ = ShowWindow(h, SW_SHOW);
+            let _ = ShowWindow(host, SW_SHOW);
             let _ = SetFocus(Some(h));
             let _ = SendMessageW(h, 0xb1, Some(WPARAM(0)), Some(LPARAM(-1)));
-            Some(Self(h, k.into(), font))
+            Some(edit)
         }
     }
 }
 fn bounds(k: &str) -> (i64, i64, &'static str) {
     match k {
         "Scale" => (70, 160, "%"),
+        "Speed" => (50, 200, "%"),
+        "Transparency" | "CalendarTransparency" => (0, 75, "%"),
+        "Radius" => (0, 30, "px"),
         "Gap" => (12, 80, "px"),
         "RowGap" => (8, 40, "px"),
         "HeadSeconds" => (5, 300, "秒"),
@@ -105,6 +227,8 @@ fn bounds(k: &str) -> (i64, i64, &'static str) {
 }
 #[derive(Default)]
 pub struct Form {
+    pub calendar: crate::calendar::Calendar,
+    pub stats: String,
     pub tab: usize,
     pub pos: f32,
     pub max: f32,
@@ -140,23 +264,26 @@ impl Form {
             ..Default::default()
         }
     }
-    pub fn input(&mut self, win: &Window, k: &str, b: Box4) {
+    pub fn input(&mut self, win: &Window, k: &str, b: Box4, family: &str) {
         let val = match k {
+            "memo" => self.calendar.begin_memo(),
             "host" => self.host.clone(),
             "key" => self.key.clone(),
             "query" => self.query.clone(),
-            "AudioName" | "PadName" => s(&self.draft[k]).to_owned(),
+            "AudioName" | "PadName" | "MusicDir" => s(&self.draft[k]).to_owned(),
             _ => self.draft[k].to_string(),
         };
-        self.edit = Edit::open(win, b, k, &val)
+        self.edit = Edit::open(win, b, k, &val, family)
     }
     pub fn commit(&mut self) -> Option<String> {
         let e = self.edit.take()?;
         let mut buf = [0u16; 265];
-        let len = unsafe { GetWindowTextW(e.0, &mut buf) };
+        let len = unsafe { GetWindowTextW(e.control, &mut buf) };
         let v = String::from_utf16_lossy(&buf[..len as usize]);
-        match e.1.as_str() {
+        match e.key.as_str() {
+            "memo" => self.calendar.save_memo(v.trim()),
             "host" => self.host = v,
+            "MusicDir" => self.draft["MusicDir"] = json!(v.trim().trim_matches('"')),
             k @ ("AudioName" | "PadName") => self.draft[k] = json!(v.trim()),
             "key" => self.key = v,
             "query" => {
@@ -176,7 +303,7 @@ impl Form {
             }
         }
         self.serial += 1;
-        Some(e.1.clone())
+        Some(e.key.clone())
     }
     pub fn msg(&self) -> V {
         json!({"options":self.draft,"host":self.host,"key":self.key,"query":self.query,"forget":self.forget,"serial":self.serial})
@@ -268,7 +395,21 @@ impl Form {
         let Some((t, _, _)) = self.transition.as_ref() else {
             return 1.;
         };
-        1. - (1. - (t.elapsed().as_secs_f32() / 0.18).min(1.)).powi(3)
+        1. - (1.
+            - (t.elapsed().as_secs_f32() * self.draft["Speed"].as_f64().unwrap_or(100.) as f32
+                / 18.)
+                .min(1.))
+        .powi(3)
+    }
+    pub fn reorder(&mut self, from: usize, to: usize) {
+        let mut order = s(&self.draft["Order"]).chars().collect::<Vec<_>>();
+        if from >= order.len() || to >= order.len() {
+            return;
+        }
+        let item = order.remove(from);
+        order.insert(to, item);
+        self.draft["Reverse"] = json!(order.iter().find(|&&k| k != 'M') == Some(&'D'));
+        self.draft["Order"] = json!(order.into_iter().collect::<String>());
     }
     pub fn animating(&self) -> bool {
         self.transition.is_some()
@@ -312,6 +453,21 @@ impl Form {
                 self.tab = i;
                 self.pos = 0.;
                 return "";
+            }
+            "player_only" => {
+                let all = crate::config::player_only(&self.draft);
+                for name in crate::config::NON_MEDIA {
+                    self.draft[name] = json!(all);
+                }
+                self.draft["Media"] = json!(true);
+            }
+            "toggle" if k == "Reverse" => {
+                let order = s(&self.draft["Order"])
+                    .replace('T', "X")
+                    .replace('D', "T")
+                    .replace('X', "D");
+                self.draft["Order"] = json!(order);
+                self.draft[k] = json!(self.draft[k] != true);
             }
             "toggle" => self.draft[k] = json!(self.draft[k] != true),
             "tone" => self.draft["Tone"] = json!(k),
@@ -362,12 +518,7 @@ impl Form {
         "preview"
     }
     fn field(&mut self, c: &mut Canvas, b: Box4, key: &str, value: &str) {
-        c.boxed(
-            b,
-            7.,
-            0x35122031,
-            if inside(b, c.mouse) { ACC } else { LINE },
-        );
+        c.input_surface(b);
         c.text(
             [b[0] + 9., b[1], b[2] - 18., b[3]],
             value,
@@ -381,9 +532,7 @@ impl Form {
     fn card(
         &mut self,
         c: &mut Canvas,
-        x: f32,
-        y: f32,
-        w: f32,
+        [x, y, w]: [f32; 3],
         title: &str,
         icon: char,
         items: &[(&str, &str)],
@@ -477,7 +626,7 @@ impl Form {
                 _ => {
                     let (lo, hi, u) = bounds(key);
                     let b = [end - 132., yy, 66., 34.];
-                    c.boxed(b, 7., 0x22000000, LINE);
+                    c.input_surface(b);
                     c.text(b, &format!("{} {u}", self.draft[key]), 13., WHITE, true, 0);
                     c.tip(b, format!("edit:{key}"), format!("{lo} – {hi} {u}"));
                     button(
@@ -507,16 +656,21 @@ impl Form {
         let h = c.h;
         let width = (w - 44.).min(960.);
         let x = (w - width) / 2.;
-        c.boxed([1., 1., w - 2., h - 2.], 19., 0xd117202d, 0x52ffffff);
+        c.boxed(
+            [1., 1., w - 2., h - 2.],
+            self.draft["Radius"].as_f64().unwrap_or(19.) as f32,
+            (crate::config::alpha(&self.draft["Transparency"]) << 24) | 0x17202d,
+            0x52ffffff,
+        );
         header(c, "DeskGlimpse    /    设置", true, false);
         if self.progress() >= 1. {
             self.transition = None
         }
         let mut pos = self.tab as f32;
-        if let Some((_, key, old)) = &self.transition {
-            if key.starts_with("tab:") {
-                pos = *old as f32 + (pos - *old as f32) * self.progress();
-            }
+        if let Some((_, key, old)) = &self.transition
+            && key.starts_with("tab:")
+        {
+            pos = *old as f32 + (pos - *old as f32) * self.progress();
         }
         c.fill([x + 97. * pos, 57., 90., 35.], 10., 0x26a8d9ff);
         for (i, label) in ["外观", "模块", "天气", "通用"].iter().enumerate() {
@@ -563,7 +717,12 @@ impl Form {
             c.tr = [0., 0., 1.];
             c.font = UI.into();
             c.shadow = 0;
+            // Allow the calendar in the live preview without sending playback commands.
+            let date = c.hits[mark..].iter().find(|h| h.cmd == "calendar").cloned();
             c.hits.truncate(mark);
+            if let Some(hit) = date {
+                c.hits.push(hit)
+            }
             c.text(
                 [x + width - 78., y + 7., 62., 16.],
                 &format!("{}%", self.draft["Scale"]),
@@ -574,6 +733,56 @@ impl Form {
             );
             y += preview_h + 14.;
             if self.tab == 1 {
+                c.text(
+                    [x + 2., y, width - 128., 28.],
+                    if width < 510. {
+                        "拖动调整模块顺序"
+                    } else {
+                        "拖动调整顺序   ·   时间和设备相邻时并排显示"
+                    },
+                    12.,
+                    MUTED,
+                    false,
+                    -1,
+                );
+                let solo = crate::config::player_only(&self.draft);
+                button(
+                    c,
+                    [x + width - 112., y, 112., 28.],
+                    "player_only",
+                    if solo {
+                        "显示全部模块"
+                    } else {
+                        "仅显示播放器"
+                    },
+                    false,
+                );
+                y += 7.;
+                let step = (width + 8.) / 3.;
+                for (i, k) in s(&self.draft["Order"]).chars().enumerate() {
+                    let b = [x + i as f32 * step, y + 28., step - 8., 36.];
+                    let hot = inside(b, c.mouse);
+                    c.boxed(
+                        b,
+                        10.,
+                        if hot { 0x36a8d9ff } else { 0x11ffffff },
+                        if hot { ACC } else { LINE },
+                    );
+                    c.text(
+                        b,
+                        match k {
+                            'T' => "⠿   时间与天气",
+                            'D' => "⠿   设备",
+                            _ => "⠿   音乐",
+                        },
+                        13.,
+                        if hot { ACC } else { WHITE },
+                        true,
+                        0,
+                    );
+                    c.hit(b, format!("order:{i}"));
+                }
+                y += 77.;
                 let stack = width < 540.;
                 let cell = if stack { width } else { (width - 14.) / 2. };
                 for (idx, (key, label)) in [("AudioName", "耳机名称"), ("PadName", "手柄名称")]
@@ -611,9 +820,7 @@ impl Form {
             if self.tab == 0 {
                 self.card(
                     c,
-                    x,
-                    y,
-                    cw,
+                    [x, y, cw],
                     "显示",
                     '\u{e7f4}',
                     &[
@@ -626,9 +833,7 @@ impl Form {
                 );
                 self.card(
                     c,
-                    a,
-                    b,
-                    cw,
+                    [a, b, cw],
                     "布局",
                     '\u{e8a9}',
                     &[
@@ -642,13 +847,11 @@ impl Form {
             } else {
                 self.card(
                     c,
-                    x,
-                    y,
-                    cw,
+                    [x, y, cw],
                     "桌面内容",
                     '\u{e80a}',
                     &[
-                        ("Clock", "时间与日期"),
+                        ("Clock", "时间与日期 · 点击日期查看月历"),
                         ("Weather", "天气与气温"),
                         ("Audio", "蓝牙耳机"),
                         ("Pad", "飞智黑武士 4"),
@@ -657,25 +860,95 @@ impl Form {
                 );
                 self.card(
                     c,
-                    a,
-                    b,
-                    cw,
+                    [a, b, cw],
                     "设备与媒体",
                     '\u{e72c}',
                     &[
                         ("HeadSeconds", "蓝牙耳机刷新间隔"),
                         ("PadSeconds", "手柄刷新间隔"),
-                        ("Media", "显示正在播放的音乐"),
+                        ("Media", "音乐播放器"),
                     ],
-                    if split { 245. } else { 196. },
+                    245.,
                 )
             }
-            y = b + if self.tab == 1 && !split { 196. } else { 245. };
+            y = b + 259.;
+            if self.tab == 0 {
+                self.card(
+                    c,
+                    [x, y, width],
+                    "窗口与动效",
+                    '\u{e790}',
+                    &[
+                        ("Transparency", "设置窗口透明度"),
+                        ("CalendarTransparency", "月历透明度"),
+                        ("Radius", "窗口圆角"),
+                        ("Speed", "动画速度"),
+                    ],
+                    241.,
+                );
+                y += 241.;
+            } else {
+                self.card(
+                    c,
+                    [x, y, width],
+                    "同步歌词",
+                    '\u{e8d6}',
+                    &[
+                        ("Lyrics", "显示歌词 · 优先读取 FLAC 内嵌歌词"),
+                        ("TwoLines", "双行显示 · 当前句和下一句"),
+                        ("OnlineLyrics", "允许向 LRCLIB 发送歌名和歌手查找歌词"),
+                    ],
+                    194.,
+                );
+                y += 201.;
+                c.text([x + 8., y, 105., 34.], "音乐文件夹", 13., WHITE, false, -1);
+                c.tip(
+                    [x + 8., y, 102., 34.],
+                    "",
+                    "读取本层 FLAC 内嵌歌词，留空跳过",
+                );
+                let folder = s(&self.draft["MusicDir"]).to_owned();
+                self.field(
+                    c,
+                    [x + 110., y, width - 118., 34.],
+                    "MusicDir",
+                    if folder.is_empty() {
+                        "粘贴 FLAC 所在目录，留空跳过"
+                    } else {
+                        &folder
+                    },
+                );
+                y += 41.;
+                let status = if self.draft["Lyrics"] != true {
+                    "支持逐字高亮和逐行同步"
+                } else if d["lyrics"] == true {
+                    s(&d["lyricSource"])
+                } else if d["media"]["timeline"]["duration"].is_null() {
+                    "等待播放器提供歌曲时间轴"
+                } else if self.draft["OnlineLyrics"] == true {
+                    "暂未匹配歌词 · 联网查询在保存后启用"
+                } else {
+                    "未匹配到内嵌同步歌词"
+                };
+                c.text([x + 8., y, width - 16., 26.], status, 12., MUTED, false, -1);
+                y += 27.;
+            }
         } else if self.tab == 3 {
             let l = x + 17.;
             let r = w - l;
             let ww = r - l;
-            self.card(c, x, y, width, "显示器与位置", '\u{e7f4}', &[], 173.);
+            button(c, [x, y, 100., 32.], "calendar", "切换月历", false);
+            if d["weather"]["hiddenAlerts"] == true {
+                button(
+                    c,
+                    [x + 110., y, 155., 32.],
+                    "restore_alerts",
+                    "恢复已移除的预警",
+                    false,
+                );
+            }
+            y += 44.;
+            self.card(c, [x, y, width], "显示器与位置", '\u{e7f4}', &[], 173.);
             button(c, [r - 88., y + 10., 88., 27.], "home", "恢复默认", false);
             let monitor = desktop::screen(&self.screens, &self.draft);
             let number = self
@@ -730,20 +1003,32 @@ impl Form {
             y += 185.;
             self.card(
                 c,
-                x,
-                y,
-                width,
+                [x, y, width],
                 "交互与性能",
                 '\u{e9d9}',
                 &[
+                    ("Startup", "登录后自动启动 · 普通权限"),
                     ("LockPosition", "锁定桌面位置"),
                     ("Snap", "靠近屏幕边缘时吸附"),
                     ("Eco", "节能模式 · 动画限制为 5 FPS"),
                     ("ShowMode", "显示手柄模式与连接方式"),
                 ],
-                239.,
+                288.,
             );
-            y += 244.;
+            y += 296.;
+            c.text(
+                [l, y, ww, 30.],
+                if self.stats.is_empty() {
+                    "正在采集主程序性能…"
+                } else {
+                    &self.stats
+                },
+                13.,
+                WHITE,
+                true,
+                -1,
+            );
+            y += 32.;
             let pad = &d["pad"];
             let info = [s(&pad["mode"]), s(&pad["link"]), s(&pad["status"])]
                 .into_iter()
@@ -778,7 +1063,7 @@ impl Form {
                 y += 35.
             }
             let first_row = y;
-            self.card(c, x, y, width, "和风天气", '\u{e753}', &[], 244.);
+            self.card(c, [x, y, width], "和风天气", '\u{e753}', &[], 244.);
             for (k, label, dy, val) in [
                 ("host", "API Host", 44., self.host.clone()),
                 (
@@ -831,7 +1116,7 @@ impl Form {
             button(c, [r - 193., y + 188., 92., 35.], "test", "测试连接", false);
             button(c, [r - 92., y + 188., 92., 35.], "clear", "清除凭据", false);
             y += 258.;
-            self.card(c, x, y, width, "预报地点", '\u{e707}', &[], 164.);
+            self.card(c, [x, y, width], "预报地点", '\u{e707}', &[], 164.);
             self.field(
                 c,
                 [l, y + 45., ww - 135., 34.],
@@ -873,9 +1158,7 @@ impl Form {
             let l = x + 17.;
             self.card(
                 c,
-                x,
-                y,
-                width,
+                [x, y, width],
                 "天气显示",
                 '\u{e753}',
                 &[
@@ -888,9 +1171,7 @@ impl Form {
             y += 210.;
             self.card(
                 c,
-                x,
-                y,
-                width,
+                [x, y, width],
                 "气象预警与降温",
                 '\u{e7ba}',
                 &[
@@ -904,9 +1185,7 @@ impl Form {
             y += 258.;
             self.card(
                 c,
-                x,
-                y,
-                width,
+                [x, y, width],
                 "降雨提醒",
                 '\u{e7ed}',
                 &[
@@ -996,6 +1275,40 @@ impl Form {
 mod tests {
     use super::*;
     use crate::config;
+    #[test]
+    fn independent_transparency() {
+        let mut f = Form::new(&config::defaults());
+        f.action("inc:CalendarTransparency");
+        assert_eq!(f.draft["Transparency"], 18);
+        assert!(f.draft["CalendarTransparency"].as_u64().unwrap() > 18);
+        assert_eq!(config::alpha(&f.draft["Transparency"]), 209);
+        f.draft["CalendarTransparency"] = json!(76);
+        assert!(config::valid(&f.draft).is_err());
+    }
+    #[test]
+    fn solo_player_preset() {
+        let mut f = Form::new(&crate::config::defaults());
+        f.draft["Media"] = json!(false);
+        assert_eq!(f.action("player_only"), "preview");
+        assert!(crate::config::player_only(&f.draft));
+        assert!(crate::config::valid(&f.draft).is_ok());
+        f.action("toggle:Media");
+        assert!(crate::config::valid(&f.draft).is_err());
+        f.action("toggle:Media");
+        f.action("player_only");
+        assert!(crate::config::NON_MEDIA.iter().all(|&k| f.draft[k] == true));
+    }
+    #[test]
+    fn reorder_modules() {
+        let mut f = Form::new(&crate::config::defaults());
+        f.reorder(2, 1);
+        assert_eq!(f.draft["Order"], "TMD");
+        f.reorder(2, 0);
+        assert_eq!(f.draft["Order"], "DTM");
+        assert_eq!(f.draft["Reverse"], true);
+        f.action("toggle:Reverse");
+        assert_eq!(f.draft["Order"], "TDM");
+    }
     #[test]
     fn local_draft() {
         let mut f = Form {

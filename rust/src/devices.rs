@@ -79,7 +79,7 @@ fn list(bus: &str) -> Vec<String> {
             } else {
                 CM_Get_Device_ID_List_SizeW(&mut n, name.as_ptr(), 257)
             };
-            if e != 0 || n < 2 || n > 16000000 {
+            if e != 0 || !(2..=16000000).contains(&n) {
                 break;
             }
             let mut b = vec![0; n as usize];
@@ -328,7 +328,7 @@ fn decode_x(b: &[u8]) -> Option<(i32, Option<bool>)> {
     }
     (98..=114)
         .contains(&raw)
-        .then(|| (raw as i32 - 98) * 100 / 16)
+        .then_some((raw as i32 - 98) * 100 / 16)
         .map(|v| (v, None))
 }
 // Drain cancelled I/O before releasing the stack buffers or event.
@@ -626,6 +626,38 @@ pub fn pad() -> V {
     });
     value
 }
+fn controllers() -> ([bool; 2], [usize; 2]) {
+    let ids = list("USB");
+    let mut count = [0; 2];
+    let mut matched = [false; 2];
+    for (i, prefix) in [r"USB\VID_04B4&PID_2412\", r"USB\VID_045E&PID_028E\"]
+        .into_iter()
+        .enumerate()
+    {
+        for id in ids.iter().filter(|s| s.starts_with(prefix)) {
+            count[i] += 1;
+            if let Some(b) = prop(id, 0x540b947e8b4045bca8a26a0b894cbda2, 4, 18) {
+                matched[i] |= vader(&string(
+                    &b.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|v| u16::from_le_bytes([v[0], v[1]]))
+                        .collect::<Vec<_>>(),
+                ))
+            }
+        }
+    }
+    (matched, count)
+}
+pub fn query_receiver() -> Option<(i32, Option<bool>)> {
+    let (matched, count) = controllers();
+    if matched == [false, true] && count[1] == 1 {
+        vendor()
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -731,35 +763,5 @@ mod tests {
         assert!(decode_hid(&b[..32]).is_none());
         assert_eq!(bars(91, 3), 75);
         assert_eq!(bars(85, 3), 60)
-    }
-}
-
-fn controllers() -> ([bool; 2], [usize; 2]) {
-    let ids = list("USB");
-    let mut count = [0; 2];
-    let mut matched = [false; 2];
-    for (i, prefix) in [r"USB\VID_04B4&PID_2412\", r"USB\VID_045E&PID_028E\"]
-        .into_iter()
-        .enumerate()
-    {
-        for id in ids.iter().filter(|s| s.starts_with(prefix)) {
-            count[i] += 1;
-            if let Some(b) = prop(id, 0x540b947e8b4045bca8a26a0b894cbda2, 4, 18) {
-                matched[i] |= vader(&string(
-                    &b.chunks_exact(2)
-                        .map(|v| u16::from_le_bytes([v[0], v[1]]))
-                        .collect::<Vec<_>>(),
-                ))
-            }
-        }
-    }
-    (matched, count)
-}
-pub fn query_receiver() -> Option<(i32, Option<bool>)> {
-    let (matched, count) = controllers();
-    if matched == [false, true] && count[1] == 1 {
-        vendor()
-    } else {
-        None
     }
 }

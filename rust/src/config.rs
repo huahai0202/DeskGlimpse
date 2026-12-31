@@ -17,7 +17,7 @@ pub fn binary(name: &str, b: Vec<u8>) -> std::io::Result<()> {
     )
 }
 pub fn defaults() -> V {
-    json!({"City":"宣州","Font":"Segoe UI","Tone":"浅色","Lat":30.94658,"Lon":118.7495,"Motion":true,"Clock":true,"Weather":true,"Audio":true,"Pad":true,"AudioName":"","PadName":"","Media":true,"Alerts":true,"Daily":true,"Reverse":false,"SwapDevices":false,"Scale":100,"Gap":36,"RowGap":16,"HeadSeconds":15,"PadSeconds":5,"WeatherMinutes":15,"Threshold":60,"Warnings":true,"PriorityPulse":true,"Cooling":true,"RainChart":true,"CoolingDegrees":5,"ApiHost":null,"ProtectedKey":null,"Screen":"","Anchor":"右上","OffsetX":0,"OffsetY":0,"LockPosition":false,"Snap":true,"Eco":false,"ShowMode":true})
+    json!({"City":"宣州","Font":"Segoe UI","Tone":"浅色","Lat":30.94658,"Lon":118.7495,"Motion":true,"Speed":100,"Transparency":18,"CalendarTransparency":18,"Radius":19,"Startup":false,"Lyrics":false,"TwoLines":false,"MusicDir":"","OnlineLyrics":false,"Order":"TDM","Clock":true,"Weather":true,"Audio":true,"Pad":true,"AudioName":"","PadName":"","Media":true,"Alerts":true,"Daily":true,"Reverse":false,"SwapDevices":false,"Scale":100,"Gap":36,"RowGap":16,"HeadSeconds":15,"PadSeconds":5,"WeatherMinutes":15,"Threshold":60,"Warnings":true,"PriorityPulse":true,"Cooling":true,"RainChart":true,"CoolingDegrees":5,"ApiHost":null,"ProtectedKey":null,"Screen":"","Anchor":"右上","OffsetX":0,"OffsetY":0,"LockPosition":false,"Snap":true,"Eco":false,"ShowMode":true})
 }
 pub fn coords(p: &V) -> String {
     format!(
@@ -26,15 +26,20 @@ pub fn coords(p: &V) -> String {
         p["Lon"].as_f64().unwrap_or_default()
     )
 }
+pub const NON_MEDIA: [&str; 4] = ["Clock", "Weather", "Audio", "Pad"];
+pub fn player_only(p: &V) -> bool {
+    p["Media"] == true && NON_MEDIA.iter().all(|&k| p[k] != true)
+}
 pub fn valid(p: &V) -> Res<()> {
-    if !["Clock", "Weather", "Audio", "Pad"]
-        .iter()
-        .any(|&k| p[k] == true)
-    {
+    if p["Media"] != true && !NON_MEDIA.iter().any(|&k| p[k] == true) {
         return Err("请至少显示一个桌面模块");
     }
     for (k, lo, hi) in [
         ("Scale", 70, 160),
+        ("Speed", 50, 200),
+        ("Radius", 0, 30),
+        ("Transparency", 0, 75),
+        ("CalendarTransparency", 0, 75),
         ("Gap", 12, 80),
         ("RowGap", 8, 40),
         ("HeadSeconds", 5, 300),
@@ -56,6 +61,12 @@ pub fn valid(p: &V) -> Res<()> {
             .any(|k| !p[*k].as_i64().is_some_and(|n| (0..=200000).contains(&n)))
     {
         return Err("请检查屏幕位置");
+    }
+    if !matches!(
+        p["Order"].as_str(),
+        Some("TDM" | "TMD" | "DTM" | "DMT" | "MTD" | "MDT")
+    ) {
+        return Err("请检查模块顺序");
     }
     let font = p["Font"].as_str().unwrap_or("");
     if font.trim().is_empty() || font.chars().count() > 100 || font.contains(['/', '\\', ':', '#'])
@@ -215,18 +226,18 @@ pub fn save(p: &V) -> Res<()> {
 }
 pub fn load() -> V {
     let hk = RegKey::predef(HKEY_CURRENT_USER);
-    if hk.open_subkey(r"Software\DeskGlimpse").is_err() {
-        if let (Ok(src), Ok(dst)) = (hk.open_subkey(r"Software\HeadsetMeter"), key()) {
-            for n in [
-                "OptionsV4",
-                "OptionsV3",
-                "QWeatherCurrent",
-                "QWeatherRainNotice",
-                "DismissedDrop",
-            ] {
-                if let Ok(v) = src.get_raw_value(n) {
-                    let _ = dst.set_raw_value(n, &v);
-                }
+    if hk.open_subkey(r"Software\DeskGlimpse").is_err()
+        && let (Ok(src), Ok(dst)) = (hk.open_subkey(r"Software\HeadsetMeter"), key())
+    {
+        for n in [
+            "OptionsV4",
+            "OptionsV3",
+            "QWeatherCurrent",
+            "QWeatherRainNotice",
+            "DismissedDrop",
+        ] {
+            if let Ok(v) = src.get_raw_value(n) {
+                let _ = dst.set_raw_value(n, &v);
             }
         }
     }
@@ -246,6 +257,9 @@ pub fn load() -> V {
                 *val = v[k].clone()
             }
         }
+        if v["CalendarTransparency"].is_null() {
+            p["CalendarTransparency"] = p["Transparency"].clone();
+        }
         if let Some(h) = p["ApiHost"].as_str().and_then(|s| s.strip_prefix("dpapi:")) {
             p["ApiHost"] = json!(crypt(h, "", false).ok())
         }
@@ -261,7 +275,47 @@ pub fn load() -> V {
             }
         }
     }
-    if valid(&p).is_err() { defaults() } else { p }
+    if p["Reverse"] == true && p["Order"] == "TDM" {
+        p["Order"] = json!("DTM");
+    }
+    if valid(&p).is_err() {
+        p = defaults()
+    }
+    p["Startup"] = json!(startup());
+    p
+}
+pub fn alpha(transparency: &V) -> u32 {
+    ((100 - transparency.as_u64().unwrap_or(18).min(75)) * 255 / 100) as u32
+}
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+fn startup() -> bool {
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(RUN)
+        .and_then(|k| k.get_value::<String, _>("DeskGlimpse"))
+        .is_ok_and(|v| !v.is_empty())
+}
+fn toggle_start(on: bool) -> std::io::Result<()> {
+    let k = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN)?.0;
+    if on {
+        let path = std::env::current_exe()?;
+        k.set_value("DeskGlimpse", &format!("\"{}\"", path.display()))
+    } else {
+        match k.delete_value("DeskGlimpse") {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            r => r,
+        }
+    }
+}
+pub fn commit(old: &V, new: &V) -> Res<()> {
+    let change = old["Startup"] != new["Startup"];
+    if change {
+        toggle_start(new["Startup"] == true).map_err(|_| "无法修改登录启动项")?;
+    }
+    let r = save(new);
+    if change && r.is_err() {
+        let _ = toggle_start(old["Startup"] == true);
+    }
+    r
 }
 #[cfg(test)]
 mod tests {

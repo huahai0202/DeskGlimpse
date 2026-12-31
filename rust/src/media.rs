@@ -22,7 +22,7 @@ use windows::Media::{
 };
 
 pub type Cover = std::sync::Arc<[u8]>;
-pub const SIDE: u32 = 112;
+pub const SIDE: u32 = 192;
 fn decode(bytes: &[u8]) -> Option<Cover> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -335,15 +335,13 @@ pub fn start(proxy: crate::Proxy) -> std::sync::mpsc::Sender<Request> {
                 break;
             };
             let (generation, command) = incoming;
-            if let Some((cmd, expected)) = command {
-                if let Some((s, v)) = &selected
-                    && v == &expected
-                {
-                    if control(s, &cmd, v) == Some(true) && matches!(cmd.as_str(), "next" | "prev")
-                    {
-                        retries = vec![40, 90, 180, 350].into_iter();
-                    }
-                }
+            if let Some((cmd, expected)) = command
+                && let Some((s, v)) = &selected
+                && v == &expected
+                && control(s, &cmd, v) == Some(true)
+                && matches!(cmd.as_str(), "next" | "prev")
+            {
+                retries = vec![40, 90, 180, 350].into_iter();
             }
             if manager.is_none() {
                 manager = Manager::RequestAsync().ok().and_then(|a| a.get().ok());
@@ -453,6 +451,27 @@ mod tests {
         let m = Manager::RequestAsync().unwrap().get().unwrap();
         if let Some((s, v)) = select(&m) {
             println!("cover={}", thumbnail(&s, &v).is_some());
+            if let Ok(folder) = std::env::var("DESKGLIMPSE_TEST_MUSIC") {
+                let mut track = v.clone();
+                track["timeline"] = timeline(&s).unwrap_or(V::Null);
+                let (pos, duration) =
+                    progress(&track, chrono::Utc::now().timestamp_millis()).expect("timeline");
+                let (lines, source) = crate::lyrics::lookup(
+                    crate::ui::s(&track["title"]),
+                    crate::ui::s(&track["artist"]),
+                    duration,
+                    false,
+                    &folder,
+                );
+                println!(
+                    "source={source}, rows={}, current_chars={}",
+                    lines.len(),
+                    crate::lyrics::at(&lines, (pos as f64 * duration * 1000.) as i64)
+                        .chars()
+                        .count()
+                );
+                assert_eq!(source, "FLAC 内嵌歌词");
+            }
         }
         println!(
             "sessions={} track={}",
