@@ -1,0 +1,132 @@
+use crate::{V, json};
+use std::ptr::null;
+use windows::{
+    Win32::{
+        Media::Audio::{Endpoints::IAudioEndpointVolume, *},
+        System::Com::*,
+    },
+    core::Result,
+};
+fn endpoint(input: bool) -> Result<IMMDevice> {
+    unsafe {
+        let list: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        list.GetDefaultAudioEndpoint(if input { eCapture } else { eRender }, eConsole)
+    }
+}
+pub fn volume(input: bool, command: &str) -> Result<V> {
+    unsafe {
+        let control: IAudioEndpointVolume = endpoint(input)?.Activate(CLSCTX_ALL, None)?;
+        match command {
+            "mic" | "mute" => control.SetMute(!control.GetMute()?.as_bool(), null())?,
+            "up" | "down" => control.SetMasterVolumeLevelScalar(
+                (control.GetMasterVolumeLevelScalar()?
+                    + if command == "up" { 0.05 } else { -0.05 })
+                .clamp(0., 1.),
+                null(),
+            )?,
+            _ => {}
+        }
+        let muted = control.GetMute()?.as_bool();
+        let level = (control.GetMasterVolumeLevelScalar()? * 100.).round();
+        Ok(
+            json!({"text":if muted{"静音".to_string()}else{format!("{level}%")},"sub":if muted{"点击解除静音"}else{"点击静音"}}),
+        )
+    }
+}
+// A short rolling window of the default render endpoint. No input audio is opened.
+pub struct Meter {
+    client: IAudioClient,
+    reader: IAudioCaptureClient,
+    channels: usize,
+    rate: f32,
+    samples: Vec<f32>,
+    values: [f32; 24],
+}
+impl Drop for Meter {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.client.Stop();
+        }
+    }
+}
+impl Meter {
+    pub fn new() -> Option<Self> {
+        unsafe {
+            let client: IAudioClient = endpoint(false).ok()?.Activate(CLSCTX_ALL, None).ok()?;
+            let fmt = client.GetMixFormat().ok()?;
+            let f = *fmt;
+            let float = f.wFormatTag == 3
+                || (f.wFormatTag == 65534 && f.cbSize >= 22 && {
+                    let subtype = (*fmt.cast::<WAVEFORMATEXTENSIBLE>()).SubFormat;
+                    subtype.to_u128()
+                }
+                    == 0x0000000300000010800000aa00389b71);
+            let valid = float
+                && f.wBitsPerSample == 32
+                && f.nChannels > 0
+                && f.nBlockAlign as usize == 4 * f.nChannels as usize;
+            let ok = valid
+                && client
+                    .Initialize(
+                        AUDCLNT_SHAREMODE_SHARED,
+                        AUDCLNT_STREAMFLAGS_LOOPBACK,
+                        3_000_000,
+                        0,
+                        fmt,
+                        None,
+                    )
+                    .is_ok();
+            CoTaskMemFree(Some(fmt.cast()));
+            if !ok {
+                return None;
+            }
+            let reader = client.GetService().ok()?;
+            client.Start().ok()?;
+            Some(Self {
+                client,
+                reader,
+                channels: f.nChannels as usize,
+                rate: f.nSamplesPerSec as f32,
+                samples: Vec::new(),
+                values: [0.; 24],
+            })
+        }
+    }
+    pub fn poll(&mut self) -> Result<V> {
+        self.samples.clear();
+        unsafe {
+            for _ in 0..64 {
+                if self.reader.GetNextPacketSize()? == 0 {
+                    break;
+                }
+                let (mut ptr, mut count, mut flags) = (std::ptr::null_mut(), 0, 0);
+                self.reader
+                    .GetBuffer(&mut ptr, &mut count, &mut flags, None, None)?;
+                if !ptr.is_null() && flags & 2 == 0 {
+                    let samples = std::slice::from_raw_parts(
+                        ptr.cast::<f32>(),
+                        count as usize * self.channels,
+                    );
+                    self.samples
+                        .extend(samples.chunks_exact(self.channels).map(|f| f[0]));
+                }
+                self.reader.ReleaseBuffer(count)?;
+            }
+        }
+        let tail = &self.samples[self.samples.len().saturating_sub(2048)..];
+        for (i, v) in self.values.iter_mut().enumerate() {
+            let frequency = 60. * 1.25_f32.powi(i as i32);
+            let k = 2. * (std::f32::consts::TAU * frequency / self.rate).cos();
+            let (mut a, mut b) = (0., 0.);
+            for &x in tail {
+                (a, b) = (x + k * a - b, a)
+            }
+            let power = (a * a + b * b - k * a * b).max(0.).sqrt() / tail.len().max(1) as f32;
+            *v = (*v * 0.68).max((power * 140.).ln_1p() / 3.).min(1.);
+            if *v < 0.01 {
+                *v = 0.
+            }
+        }
+        Ok(json!(self.values))
+    }
+}

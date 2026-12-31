@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="320" viewBox="0 0 1120 320" role="img" aria-labelledby="name description">
   <title id="name">DeskGlimpse</title>
-  <desc id="description">Windows 11 原生 Rust 桌面时钟、天气、设备电量与音乐控制</desc>
+  <desc id="description">Windows 11 原生 Rust 23 个透明桌面组件，自由组合与分页</desc>
   <defs>
     <linearGradient id="night" x2=".3" y2="1">
       <stop stop-color="#081425"/><stop offset="1" stop-color="#223d61"/>
@@ -28,9 +28,9 @@
     <g transform="translate(58 82)">
       <rect width="30" height="15" rx="4" fill="none" stroke="#86caff" stroke-width="2"/>
       <path stroke="#86caff" stroke-width="3" stroke-linecap="round" d="M34 6v3M6 5v5m6-5v5m6-5v5"/>
-      <text x="48" y="13" fill="#a8d9ff" font-size="15" letter-spacing="2.5" font-weight="bold">WINDOWS 11   /   RUST   /   v4.2.0</text>
+      <text x="48" y="13" fill="#a8d9ff" font-size="15" letter-spacing="2.5" font-weight="bold">WINDOWS 11   /   RUST   /   v4.3.0</text>
       <text y="87" x="-4" font-size="63" font-weight="bold" letter-spacing="-2">Desk<tspan fill="#8acfff">Glimpse</tspan></text>
-      <text y="134" font-size="23" fill="#dcecf9">桌面时钟、天气、设备电量与音乐控制</text>
+      <text y="134" font-size="23" fill="#dcecf9">23 个透明桌面组件，自由组合与分页</text>
     </g>
     <g font-weight="600">
       <text x="647" y="132" text-anchor="middle" font-size="58">21:08</text>

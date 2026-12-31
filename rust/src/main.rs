@@ -4,11 +4,18 @@ mod atlas;
 mod battery_cache;
 mod battery_service;
 mod calendar;
+mod components;
 mod config;
 mod desktop;
 mod devices;
+mod grid;
+mod hotspot;
+mod http;
 mod lyrics;
 mod media;
+mod scheduler;
+mod sound;
+mod sources;
 mod stats;
 mod weather;
 use config::{Res, coords};
@@ -25,7 +32,7 @@ use tao::{
     platform::windows::WindowBuilderExtWindows,
     window::{Window, WindowBuilder},
 };
-use weather::{KINDS, Weather, now};
+use weather::{Weather, now};
 
 mod flac;
 mod form;
@@ -47,6 +54,7 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 enum Msg {
     Key(usize),
     MediaChanged,
+    Samples(u64, V),
     Lyrics(u64, lyrics::Lines, &'static str),
     CoverReady(u64, V, media::Cover),
     Music(u64, V, Option<media::Cover>),
@@ -59,9 +67,11 @@ const SETTINGS: usize = 1;
 const ALERT: usize = 2;
 const CAL: usize = 3;
 const MENU: usize = 4;
-const PANEL_COUNT: usize = MENU + 1;
+const BOARD: usize = 5;
+const PANEL_COUNT: usize = BOARD + 1;
 
 struct Panel {
+    board: grid::BoardMotion,
     form: Form,
     window: Window,
     c: Canvas,
@@ -84,6 +94,7 @@ impl Panel {
                     "气象预警",
                     "月历",
                     "快捷菜单",
+                    "DeskGlimpse · 桌面整理",
                 ][i],
             )
             .with_decorations(false)
@@ -91,7 +102,7 @@ impl Panel {
             .with_focused(false)
             .with_visible(false)
             .with_resizable(settings)
-            .with_skip_taskbar(!settings)
+            .with_skip_taskbar(!settings && i != BOARD)
             .with_focusable(i != DESK)
             .with_inner_size(if settings {
                 LogicalSize::new(792., 646.)
@@ -117,12 +128,20 @@ impl Panel {
                 ((a.top + a.bottom - height as i32) / 2).max(a.top),
             ));
         }
+        if i == BOARD {
+            window.set_outer_position(PhysicalPosition::new(a.left, a.top));
+            window.set_inner_size(tao::dpi::PhysicalSize::new(
+                (a.right - a.left) as u32,
+                (a.bottom - a.top) as u32,
+            ));
+        }
         paint::layered(&window);
         if settings || i == DESK {
             paint::watch_window(&window);
         }
         Self {
             window,
+            board: Default::default(),
             c: Canvas::new().expect("Direct2D"),
             form: if settings {
                 Form::new(p)
@@ -168,7 +187,7 @@ impl Panel {
             )
         }
         let f = &mut self.form;
-        let t = if i != SETTINGS && data["o"]["Motion"] == true {
+        let t = if !matches!(i, SETTINGS | BOARD) && data["o"]["Motion"] == true {
             (self.opened.elapsed().as_secs_f32()
                 * data["o"]["Speed"].as_f64().unwrap_or(100.) as f32
                 / 18.)
@@ -180,25 +199,14 @@ impl Panel {
         c.opacity = (255. - 180. * (1. - t).powi(3)) as u8;
         for _ in 0..5 {
             c.begin(win)?;
-            if i == DESK && c.partial {
-                ui::repaint_devices(c, data, frame);
-                c.end(win)?;
-                c.partial = false;
-                return Ok(self.last_size);
-            }
             let mut size = (c.w, c.h);
             match i {
                 DESK => {
                     let (w, h, scale) = ui::dimensions(data);
-                    let z = scale.min((aw - 18.) / w).min(
-                        (ah - 14.)
-                            / (h + if data["o"]["Weather"] == true {
-                                285.
-                            } else {
-                                0.
-                            }),
-                    );
-                    c.zoom = z;
+                    let z = scale
+                        .min((aw - 18.) / w)
+                        .min((ah - 14.) / (h + ui::weather_reserve(data)));
+
                     c.tr = [9., 7., z];
                     c.fill([0., 0., w, h], 0., 0x01000000);
                     let height = ui::widget(c, data, frame, false);
@@ -218,7 +226,19 @@ impl Panel {
                 }
                 SETTINGS => f.draw(c, data, frame),
                 MENU => ui::menu(c),
+                BOARD => {
+                    grid::overview(c, &f.draft, &mut self.board);
+                }
                 CAL => {
+                    let opts = &data["o"];
+                    f.calendar.countdown = if grid::has(opts, "days") {
+                        grid::part(opts, "days:1")
+                            .parse()
+                            .ok()
+                            .map(|date| (date, grid::part(opts, "days:0").to_string()))
+                    } else {
+                        None
+                    };
                     size = (396f32.min(aw), 479f32.min(ah));
                     c.font = data["o"]["Font"]
                         .as_str()
@@ -258,7 +278,7 @@ impl Panel {
             }
             let (w, h) = (size.0 as f64, size.1 as f64);
             let actual = win.inner_size();
-            if !matches!(i, SETTINGS | MENU)
+            if !matches!(i, SETTINGS | MENU | BOARD)
                 && ((w * dpi).ceil() as u32 != actual.width
                     || (h * dpi).ceil() as u32 != actual.height
                     || i == DESK && !self.shown)
@@ -277,7 +297,7 @@ impl Panel {
                 } else {
                     win.set_visible(true);
                     win.set_focus();
-                    if i == MENU {
+                    if matches!(i, MENU | BOARD) {
                         desktop::activate(win);
                     }
                 }
@@ -296,6 +316,7 @@ struct Drag {
     moved: bool,
 }
 struct App {
+    samples: sources::Hub,
     screens: Vec<desktop::Screen>,
     drag: Option<Drag>,
     battery: bool,
@@ -317,7 +338,7 @@ struct App {
     lyric_source: &'static str,
     lyric_track: V,
     lyric_serial: u64,
-    player: std::sync::mpsc::Sender<media::Request>,
+    player: Option<std::sync::mpsc::Sender<media::Request>>,
     w: Weather,
     hidden: weather::HiddenAlerts,
     preview: Weather,
@@ -329,16 +350,28 @@ struct App {
     light: bool,
     selected: Option<String>,
     size: (f64, f64),
+    page: usize,
+    page_delta: f32,
+    reveal: String,
     manual: i64,
     failures: usize,
     frames: u32,
 }
 impl App {
     fn panel(&mut self, i: usize, target: &EventLoopWindowTarget<Msg>) {
+        if i == SETTINGS
+            && let Some(board) = &self.views[BOARD]
+        {
+            board.show();
+            return;
+        }
         if self.views[i].is_none() {
-            let mut panel = Panel::new(i, target, &self.saved);
+            let mut panel = Panel::new(i, target, if i == BOARD { &self.p } else { &self.saved });
+            if i == SETTINGS && !self.state.is_null() {
+                grid::init_pages(&mut panel.form.draft, &self.state);
+            }
             if i == CAL {
-                panel.form.calendar.load_memos();
+                panel.form.calendar.load_local();
             }
             self.views[i] = Some(panel)
         } else if i == SETTINGS {
@@ -348,6 +381,9 @@ impl App {
         }
     }
     fn render(&mut self, i: usize) {
+        if i == SETTINGS && self.views[BOARD].is_some() {
+            return;
+        }
         let (desk, rest) = self.views.split_at_mut(1);
         let (view, parent) = if i == DESK {
             (&mut desk[0], None)
@@ -363,7 +399,7 @@ impl App {
         } else {
             0
         };
-        if i == DESK || i == SETTINGS && v.form.tab < 2 {
+        if i == DESK || i == SETTINGS && v.form.tab == 0 {
             if self.media["title"].is_null() {
                 v.c.forget_track();
             }
@@ -372,6 +408,7 @@ impl App {
             v.c.motion = self.p["Motion"] == true;
             v.c.set_cover(self.cover.as_ref());
         }
+        v.c.set_theme(&self.p);
         match v.draw(
             i,
             &self.state,
@@ -399,6 +436,13 @@ impl App {
     }
     fn close(&mut self, i: usize) {
         if i == SETTINGS {
+            self.views[BOARD] = None;
+            if self.views[CAL]
+                .as_ref()
+                .is_some_and(|v| v.form.calendar.picking)
+            {
+                self.views[CAL] = None;
+            }
             self.edit += 1;
             self.busy.remove("preview");
             self.p = self.saved.clone();
@@ -417,49 +461,28 @@ impl App {
         coords(&self.saved) != coords(&self.p)
     }
     fn update(&mut self) {
+        self.update_components();
         let t = now();
         // Wait for the minute product before committing a less precise hourly notice.
-        let mut w = self.w.view(&self.saved, t, !self.busy.contains("minutely"));
-        if self.changed() {
-            w = self.preview.view(&self.p, t, false)
-        } else if self.saved != self.p {
-            w = self.w.view(&self.p, t, false)
+        let mut w = if !grid::has(&self.p, "Weather") {
+            V::Null
+        } else if self.changed() {
+            self.preview.view(&self.p, t, false)
+        } else {
+            self.w.view(
+                &self.p,
+                t,
+                self.views[SETTINGS].is_none() && !self.busy.contains("minutely"),
+            )
+        };
+        if !w.is_null() {
+            self.hidden.filter(&self.p, &mut w);
         }
-        self.hidden.filter(&self.p, &mut w);
-        if self.p["Weather"] != true
+        if !grid::has(&self.p, "Weather")
             || self.p["Warnings"] != true
             || w["alerts"].as_array().is_none_or(Vec::is_empty)
         {
             self.close(ALERT)
-        }
-        let label = |v: &V| {
-            v["pct"]
-                .as_i64()
-                .map(|n| format!("{n}%"))
-                .unwrap_or_else(|| v["status"].as_str().unwrap_or("—").to_owned())
-        };
-        let window_title = if config::player_only(&self.p) {
-            let title = ui::s(&self.media["title"]);
-            format!(
-                "DeskGlimpse · {}",
-                if title.is_empty() {
-                    "等待音乐播放"
-                } else {
-                    title
-                }
-            )
-        } else {
-            format!(
-                "DeskGlimpse · 耳机电量 · {} {} · {} {}",
-                ui::device_name(&self.p, &self.audio, false),
-                label(&self.audio),
-                ui::device_name(&self.p, &self.pad, true),
-                label(&self.pad)
-            )
-        };
-        if self.window_title != window_title {
-            self.desk().set_title(&window_title);
-            self.window_title = window_title;
         }
         if self.selected.as_deref().is_some_and(|id| {
             !id.is_empty()
@@ -473,52 +496,26 @@ impl App {
         opts.as_object_mut().unwrap().remove("ProtectedKey");
         opts.as_object_mut().unwrap().remove("ApiHost");
         let dark = self.p["Tone"] == "深色" || (self.p["Tone"] == "自动" && self.light);
-        if self.p["Media"] != true {
-            self.media = V::Null;
-            self.cover = None;
-            self.due.remove("media");
+        let mut data = json!({"editing":self.views[SETTINGS].is_some(),"samples":self.component_samples(),"memos":if grid::has(&self.p,"RecentMemos"){calendar::recent()}else{V::Null},"lyricSource":self.lyric_source,"lyrics":!self.lyrics.is_empty(),"type":"state","o":opts,"weather":w,"audio":self.audio,"pad":self.pad,"media":self.media,"dark":dark,"selected":self.selected,"active":self.visible||self.views[SETTINGS].is_some()});
+
+        if grid::slot(&self.state["o"]) != grid::slot(&data["o"]) {
+            self.page = 0;
+            self.page_delta = 0.;
         }
-        let online = self.saved["OnlineLyrics"] == true
-            && self.p["OnlineLyrics"] == true
-            && self.saved["Lyrics"] == true;
-        let duration =
-            media::progress(&self.media, chrono::Utc::now().timestamp_millis()).map(|(_, d)| d);
-        let request =
-            if self.p["Lyrics"] == true && duration.is_some() && self.media["title"].is_string() {
-                json!([
-                    self.media["title"],
-                    self.media["artist"],
-                    self.media["source"],
-                    self.media["album"],
-                    online,
-                    self.p["MusicDir"],
-                    duration.map(f64::round)
-                ])
-            } else {
-                V::Null
-            };
-        if request != self.lyric_track {
-            self.lyric_serial += 1;
-            self.lyric_track = request;
-            self.lyrics = Default::default();
-            self.lyric_source = "";
-            if !self.lyric_track.is_null() {
-                let serial = self.lyric_serial;
-                let proxy = self.proxy.clone();
-                let title = ui::s(&self.media["title"]).to_owned();
-                let artist = ui::s(&self.media["artist"]).to_owned();
-                let folder = ui::s(&self.p["MusicDir"]).to_owned();
-                thread::spawn(move || {
-                    let (lines, source) =
-                        lyrics::lookup(&title, &artist, duration.unwrap_or(0.), online, &folder);
-                    let _ = proxy.send_event(Msg::Lyrics(serial, lines, source));
-                });
+        {
+            let area = desktop::screen(&self.screens, &self.p).work;
+            let logical = (area.bottom - area.top) as f32 / self.desk().scale_factor() as f32;
+            let scale = data["o"]["Scale"].as_f64().unwrap_or(100.) as f32 / 100.;
+            let reserve = ui::weather_reserve(&data);
+            data["reveal"] = json!(std::mem::take(&mut self.reveal));
+            self.page = grid::paginate(&mut data, (logical - 26.) / scale - reserve, self.page);
+            data.as_object_mut().unwrap().remove("reveal");
+            if data["pages"] == 1 {
+                self.page_delta = 0.;
             }
         }
-        let data = json!({"lyricSource":self.lyric_source,"lyrics":!self.lyrics.is_empty(),"type":"state","o":opts,"weather":w,"audio":self.audio,"pad":self.pad,"media":self.media,"dark":dark,"selected":self.selected,"active":self.visible||self.views[SETTINGS].is_some()});
-
         let changed = self.state != data;
-        if data["o"]["Weather"] != true && self.state["o"]["Weather"] == true {
+        if !grid::has(&data["o"], "Weather") && grid::has(&self.state["o"], "Weather") {
             for panel in self.views.iter_mut().flatten() {
                 panel.c.trim(false)
             }
@@ -526,37 +523,28 @@ impl App {
         let position_changed = ["Screen", "Anchor", "OffsetX", "OffsetY"]
             .iter()
             .any(|k| self.state["o"][*k] != data["o"][*k]);
-        let devices_only = changed
-            && (data["audio"] != self.state["audio"] || data["pad"] != self.state["pad"])
+        let calendar_changed = self.views[CAL].is_some()
             && [
-                "o", "weather", "media", "dark", "active", "selected", "lyrics",
+                "Font",
+                "CalendarTransparency",
+                "Theme",
+                "Radius",
+                "Motion",
+                "Speed",
+                "Grid",
             ]
             .iter()
-            .all(|k| self.state[*k] == data[*k]);
-        let calendar_changed = self.views[CAL].is_some()
-            && ["Font", "CalendarTransparency", "Radius", "Motion", "Speed"]
-                .iter()
-                .any(|k| self.state["o"][*k] != data["o"][*k]);
+            .any(|k| self.state["o"][*k] != data["o"][*k]);
         self.state = data;
         if position_changed {
             self.due.remove("tone");
             self.place();
         }
         if self.visible && (changed || self.views[DESK].as_ref().is_some_and(|v| !v.shown)) {
-            if devices_only
-                && (self.p["Pad"] == true || self.p["Audio"] == true)
-                && let Some(v) = self.views[DESK].as_mut()
-                && v.shown
-                && !v.c.transitioning
-                && !v.entering
-                && v.c.scrub.is_none()
-            {
-                v.c.partial = true;
-            }
             self.render(DESK)
         }
         if let Some(v) = self.views[SETTINGS].as_mut()
-            && v.form.tab >= 2
+            && v.form.tab != 0
         {
             v.c.trim(true)
         }
@@ -581,166 +569,6 @@ impl App {
             }
         }
     }
-    fn refresh(&mut self, force: bool) {
-        let t = now();
-        let p = &self.saved;
-        if force {
-            self.lyric_track = V::Null;
-            self.due.remove("audio");
-            self.due.remove("media");
-            self.due.remove("pad");
-            if t - self.manual
-                >= if self.w.data.contains_key("current") {
-                    30
-                } else {
-                    3
-                }
-            {
-                for k in KINDS {
-                    self.due.remove(k);
-                }
-                self.manual = t;
-            }
-        }
-        let visible = self.visible || self.views[SETTINGS].is_some();
-        let background = ["Alerts", "Cooling", "Warnings"]
-            .iter()
-            .any(|&k| p[k] == true);
-        for k in ["audio", "pad", "media", "tone", "preview"]
-            .into_iter()
-            .chain(KINDS)
-        {
-            if self.busy.contains(k) || self.due.get(k).copied().unwrap_or(0) > t {
-                continue;
-            }
-            let minutes = p["WeatherMinutes"].as_i64().unwrap_or(15);
-            let seconds = match k {
-                "audio" if visible && self.p["Audio"] == true => self.p["HeadSeconds"]
-                    .as_i64()
-                    .unwrap_or(15)
-                    .max(if self.audio["status"] == "未连接" {
-                        30
-                    } else {
-                        0
-                    }),
-                "pad" if visible && self.p["Pad"] == true => self.p["PadSeconds"]
-                    .as_i64()
-                    .unwrap_or(5)
-                    .max(if self.pad["status"] == "未连接" {
-                        15
-                    } else {
-                        0
-                    }),
-                "media" if visible && self.p["Media"] == true => 3,
-                "tone" if visible && self.p["Tone"] == "自动" => 60,
-                "preview"
-                    if self.changed()
-                        && self.p["Weather"] == true
-                        && !p["ProtectedKey"].is_null() =>
-                {
-                    300
-                }
-                _ if !visible && !background
-                    || p["Weather"] != true
-                    || p["ProtectedKey"].is_null() =>
-                {
-                    continue;
-                }
-                "current" => minutes * 60,
-                "warning" if p["Warnings"] == true => 300,
-                "daily" if p["Daily"] == true || p["Cooling"] == true => 3600,
-                "hourly" if p["Alerts"] == true => 3600,
-                "minutely" if p["Alerts"] == true || p["RainChart"] == true => 300,
-                _ => continue,
-            };
-            if k == "media" {
-                if self.player.send((self.generation, None)).is_ok() {
-                    self.busy.insert(k);
-                }
-                self.due.insert(k, t + seconds);
-                continue;
-            }
-            self.busy.insert(k);
-            self.due.insert(k, t + seconds);
-            if k == "current" {
-                self.manual = t;
-            }
-            let proxy = self.proxy.clone();
-            let options = if k == "preview" {
-                self.p.clone()
-            } else {
-                p.clone()
-            };
-            let generation = if k == "preview" {
-                self.edit
-            } else {
-                self.generation
-            };
-            let bounds = desktop::screen(&self.screens, &self.p).bounds;
-            let location = desktop::rect(self.desk());
-            thread::spawn(move || {
-                let r = std::panic::catch_unwind(|| match k {
-                    "audio" => Ok(devices::audio()),
-                    "pad" => Ok(devices::pad()),
-                    "tone" => Ok(json!(desktop::light(bounds, location))),
-                    "preview" => weather::fetch(&options, "current"),
-                    _ => weather::fetch(&options, k),
-                })
-                .unwrap_or(Err("读取失败"));
-                let _ = proxy.send_event(Msg::Data(k, generation, r));
-            });
-        }
-    }
-    fn result(&mut self, k: &'static str, g: u64, r: Res<V>) {
-        if k == "preview" {
-            if g == self.edit {
-                self.busy.remove(k);
-                self.preview.receive("current", &self.p, r, false)
-            }
-            return;
-        }
-        if g != self.generation {
-            return;
-        }
-        self.busy.remove(k);
-        match k {
-            "audio" => self.audio = r.unwrap_or(json!({"status":"读取失败"})),
-            "pad" => {
-                let next = r.unwrap_or(json!({"status":"状态未知"}));
-                if self.pad_filter.hold(&self.pad, &next, Instant::now()) {
-                    self.due.insert("pad", now() + 3);
-                } else {
-                    self.pad = next;
-                }
-            }
-            "tone" => self.light = r == Ok(json!(true)),
-            _ => {
-                if k == "current" {
-                    if r.is_ok() {
-                        self.failures = 0
-                    } else {
-                        let delay = [3, 10, 30, 60, 120][self.failures.min(4)];
-                        self.failures += 1;
-                        self.due.insert(
-                            k,
-                            now()
-                                + if matches!(
-                                    r,
-                                    Err("天气连接失败"
-                                        | "认证失败，请检查 Host、密钥和权限"
-                                        | "请求受限，请检查额度")
-                                ) {
-                                    300
-                                } else {
-                                    delay
-                                },
-                        );
-                    }
-                }
-                self.w.receive(k, &self.saved, r, true)
-            }
-        }
-    }
     fn settings(&mut self, m: &V, cmd: &str) -> Res<()> {
         if cmd == "close" {
             self.close(SETTINGS);
@@ -751,6 +579,7 @@ impl App {
         let opt = config::draft(&self.saved, m, cmd != "preview" && !custom)?;
         match cmd {
             "save" => {
+                grid::validate_fields(&opt, &self.saved)?;
                 config::commit(&self.saved, &opt)?;
                 let source = coords(&self.saved) != coords(&opt)
                     || self.saved["ApiHost"] != opt["ApiHost"]
@@ -763,8 +592,8 @@ impl App {
                     }
                 }
                 let changed = source
+                    || grid::has(&opt, "Weather") != grid::has(&self.saved, "Weather")
                     || [
-                        "Weather",
                         "WeatherMinutes",
                         "Alerts",
                         "Daily",
@@ -774,6 +603,9 @@ impl App {
                     ]
                     .iter()
                     .any(|&k| opt[k] != self.saved[k]);
+                if !grid::has(&opt, "Weather") {
+                    self.w = Default::default();
+                }
                 self.saved = opt;
                 if changed {
                     self.generation += 1;
@@ -817,6 +649,43 @@ impl App {
         Ok(())
     }
 
+    fn save_calendar_event(&mut self, clear: bool) {
+        let Some(cal) = self.views[CAL].as_mut() else {
+            return;
+        };
+        cal.form.commit();
+        let state = &mut cal.form.calendar;
+        let Some((date, _)) = state.chosen() else {
+            return;
+        };
+        let Some(title) = state.event_name.clone() else {
+            return;
+        };
+        let title = (!clear).then_some(if title.trim().is_empty() {
+            "倒数日"
+        } else {
+            title.trim()
+        });
+        // Calendar actions persist independently of unsaved settings, just like rest days.
+        let mut saved = self.saved.clone();
+        grid::set_countdown(&mut saved, date, title);
+        if config::save(&saved).is_err() {
+            state.event_error = true;
+            self.render(CAL);
+            return;
+        }
+        self.saved = saved;
+        grid::set_countdown(&mut self.p, date, title);
+        if let Some(v) = self.views[SETTINGS].as_mut() {
+            grid::set_countdown(&mut v.form.draft, date, title);
+        }
+        self.views[CAL].as_mut().unwrap().form.calendar.event_name = None;
+        if !clear {
+            self.reveal = "days".into();
+        }
+        self.update();
+        self.render(CAL);
+    }
     fn toggle_calendar(&mut self, target: &EventLoopWindowTarget<Msg>) {
         if self.views[CAL].is_some() {
             self.close(CAL)
@@ -825,16 +694,76 @@ impl App {
             self.panel(CAL, target)
         }
     }
+    fn finish_board(&mut self, apply: bool) {
+        let Some(board) = self.views[BOARD].take() else {
+            return;
+        };
+        if let Some(settings) = self.views[SETTINGS].as_mut() {
+            if apply {
+                let f = &mut settings.form;
+                f.draft["Grid"]["breaks"] = board.form.draft["o"]["Grid"]["breaks"].clone();
+                f.draft["Grid"].as_object_mut().unwrap().remove("split");
+                let ix = grid::index(&f.draft);
+                f.draft["Grid"]["sets"][ix] = board.form.draft["o"]["Grid"]["sets"][ix].clone();
+                if !board.form.tile.is_empty() {
+                    f.tile = board.form.tile.clone();
+                    self.reveal = f.tile.clone();
+                    f.locate_tile = true;
+                }
+            }
+            drop(board);
+            settings.show();
+            if apply {
+                let msg = settings.form.msg();
+                let _ = self.settings(&msg, "preview");
+            }
+        }
+    }
     fn action(&mut self, i: usize, cmd: &str, target: &EventLoopWindowTarget<Msg>) -> bool {
         let Some(view) = self.views[i].as_mut() else {
             return false;
         };
         match cmd {
+            "board:open" if i == SETTINGS => {
+                let mut snapshot = self.state.clone();
+                snapshot["o"] = view.form.draft.clone();
+                grid::init_pages(&mut snapshot["o"], &self.state);
+                snapshot["organize"] = json!(true);
+                self.panel(BOARD, target);
+                let board = self.views[BOARD].as_mut().unwrap();
+                board.form.draft = snapshot;
+                board.c.motion = false;
+                board.c.set_cover(self.cover.as_ref());
+                board.c.lyrics = self.lyrics.clone();
+                self.render(BOARD);
+                if self.views[BOARD].as_ref().unwrap().shown {
+                    self.views[SETTINGS]
+                        .as_ref()
+                        .unwrap()
+                        .window
+                        .set_visible(false);
+                } else {
+                    self.views[BOARD] = None;
+                }
+            }
+            _ if i == BOARD && (cmd == "board:add" || cmd.starts_with("board:delete:")) => {
+                grid::edit_pages(&mut view.form.draft["o"], cmd);
+                self.render(i);
+            }
+            "board:done" | "board:cancel" if i == BOARD => self.finish_board(cmd == "board:done"),
             "drag" => {
                 let _ = view.window.drag_window();
             }
             "min" => view.window.set_minimized(true),
             "max" => view.window.set_maximized(!view.window.is_maximized()),
+            _ if i == DESK && cmd.starts_with("page:go:") => {
+                if let Ok(n) = cmd[8..].parse::<usize>() {
+                    self.page = n;
+                    self.page_delta = 0.;
+                }
+            }
+            "page:prev" if i == DESK => self.page = self.page.saturating_sub(1),
+            "page:next" if i == DESK => self.page = self.page.saturating_add(1),
             "menu" if i == DESK => {
                 self.close(MENU);
                 self.panel(MENU, target);
@@ -845,23 +774,6 @@ impl App {
             "restore_alerts" if i == SETTINGS => {
                 self.hidden.restore(&self.p);
                 self.hidden.save();
-            }
-            _ if i == DESK && cmd.starts_with("media:") => {
-                let key = &cmd[6..];
-                let mut track = self.media.clone();
-                if let Some(map) = track.as_object_mut() {
-                    map.remove("timeline");
-                }
-                if (self.media[key] == true
-                    || key.starts_with("seek:") && self.media["timeline"]["seek"] == true)
-                    && self
-                        .player
-                        .send((self.generation, Some((key.into(), track))))
-                        .is_ok()
-                {
-                    self.busy.insert("media");
-                    self.due.insert("media", now() + 1);
-                }
             }
             "refresh" if i == DESK => self.refresh(true),
             _ if matches!(i, DESK | ALERT) && cmd.starts_with("hide:") => {
@@ -888,7 +800,62 @@ impl App {
                 }
             }
             "rain" | "drop" if i == DESK => self.w.dismiss(&self.saved, cmd),
+            "pick_countdown" | "open_countdown" | "open_rest" if matches!(i, DESK | SETTINGS) => {
+                let today = chrono::Local::now().date_naive();
+                let date = if cmd == "open_rest" {
+                    calendar::next_rest(today).map(|(d, _)| d)
+                } else {
+                    grid::part(&self.p, "days:1").parse().ok()
+                };
+                self.close(ALERT);
+                self.panel(CAL, target);
+                let panel = self.views[CAL].as_mut().unwrap();
+                panel.form.commit();
+                panel
+                    .form
+                    .calendar
+                    .jump(date.unwrap_or(today), cmd == "pick_countdown");
+                self.render(CAL);
+                self.views[CAL].as_ref().unwrap().show();
+            }
+            "event_save" | "event_clear" if i == CAL => {
+                self.save_calendar_event(cmd == "event_clear")
+            }
+            "use_countdown" if i == CAL && view.form.calendar.picking => {
+                if let Some((date, note)) = view.form.calendar.chosen()
+                    && let Some(settings) = &mut self.views[SETTINGS]
+                {
+                    let f = &mut settings.form;
+                    f.commit();
+                    if grid::part(&f.draft, "days:0").is_empty() {
+                        grid::set_part(
+                            &mut f.draft,
+                            "days:0",
+                            if note.is_empty() { "倒数日" } else { &note },
+                        );
+                    }
+                    grid::set_part(&mut f.draft, "days:1", &date.to_string());
+                    let msg = f.msg();
+                    settings.show();
+                    self.close(CAL);
+                    self.reveal = "days".into();
+                    let _ = self.settings(&msg, "preview");
+                    self.update();
+                }
+            }
             "close" if matches!(i, ALERT | CAL) => self.close(i),
+            _ if i == DESK && cmd.starts_with("day:") => {
+                self.close(ALERT);
+                self.panel(CAL, target);
+                let f = &mut self.views[CAL].as_mut().unwrap().form;
+                f.commit();
+                f.calendar.picking = false;
+                f.calendar.action(cmd);
+                self.render(CAL);
+            }
+            _ if i == DESK && cmd.starts_with("component:") => {
+                self.dispatch_component(&cmd[10..]);
+            }
             "calendar" if matches!(i, DESK | SETTINGS) => self.toggle_calendar(target),
             "settings" if matches!(i, DESK | MENU) => {
                 self.close(MENU);
@@ -896,6 +863,9 @@ impl App {
             }
             _ if i == CAL => {
                 view.form.calendar.action(cmd);
+                if cmd == "toggle_rest" {
+                    self.samples.command("refresh_rest");
+                }
                 self.render(CAL);
             }
             _ if i == DESK && cmd.starts_with("alert:") => {
@@ -910,6 +880,14 @@ impl App {
             }
             _ if i == SETTINGS => {
                 let op = view.form.action(cmd);
+                if view.form.tab == 4
+                    && (cmd == "solo"
+                        || cmd.starts_with("tile:")
+                        || cmd.starts_with("grid:")
+                        || cmd == "preview")
+                {
+                    self.reveal = view.form.tile.clone();
+                }
                 if !op.is_empty() {
                     let msg = view.form.msg();
                     if let Err(e) = self.settings(&msg, op)
@@ -959,8 +937,15 @@ impl App {
                 for key in ["Screen", "Anchor", "OffsetX", "OffsetY"] {
                     panel.form.draft[key] = self.p[key].clone()
                 }
-            } else if config::save(&self.p).is_ok() {
-                self.saved = self.p.clone()
+            } else {
+                // Only move the desktop.
+                let mut moved = self.saved.clone();
+                for key in ["Screen", "Anchor", "OffsetX", "OffsetY"] {
+                    moved[key] = self.p[key].clone()
+                }
+                if config::save(&moved).is_ok() {
+                    self.saved = moved
+                }
             }
             self.update();
             self.place()
@@ -994,6 +979,17 @@ impl App {
         let c = &mut v.c;
         let mut cmd = String::new();
         match event {
+            WindowEvent::Focused(false) if i == BOARD => {
+                v.board.release(&mut f.draft["o"], false);
+                v.pressed.clear();
+                self.render(i);
+                return false;
+            }
+            WindowEvent::CloseRequested if i == BOARD => {
+                self.finish_board(false);
+                self.update();
+                return false;
+            }
             WindowEvent::Focused(false) if i == MENU => {
                 self.close(MENU);
                 return false;
@@ -1020,29 +1016,50 @@ impl App {
             WindowEvent::CursorMoved { position, .. } => {
                 let old = c.hovered().cloned();
                 c.mouse = (position.x as f32 / c.dpi, position.y as f32 / c.dpi);
-                if let Some(from) = v
-                    .pressed
-                    .strip_prefix("order:")
-                    .and_then(|k| k.parse::<usize>().ok())
-                {
+                if i == BOARD && v.pressed.starts_with("arrange:") {
+                    if !desktop::held() {
+                        v.pressed.clear();
+                        v.board.release(&mut f.draft["o"], false);
+                    } else {
+                        v.board.track(&mut f.draft["o"], c);
+                    }
+                    v.window.set_cursor_icon(tao::window::CursorIcon::Grabbing);
+                    // Coalesce high-frequency pointer events into one board redraw per frame.
+                    c.transitioning = true;
+                    return false;
+                }
+                if v.pressed.starts_with("grid:opacity:") {
                     if !desktop::held() {
                         v.pressed.clear();
                         return false;
                     }
-                    if let Some(to) = c
-                        .hovered()
-                        .and_then(|h| h.cmd.strip_prefix("order:"))
-                        .and_then(|k| k.parse::<usize>().ok())
-                        && from != to
+                    if let Some(hit) = c
+                        .hits
+                        .iter()
+                        .filter(|hit| hit.cmd.starts_with("grid:opacity:"))
+                        .min_by(|a, b| {
+                            let distance = |h: &Hit| (h.b[0] + h.b[2] / 2. - c.mouse.0).abs();
+                            distance(a).total_cmp(&distance(b))
+                        })
+                        && hit.cmd != v.pressed
                     {
-                        f.reorder(from, to);
-                        v.pressed = format!("order:{to}");
-                        self.action(i, "preview", target);
+                        v.pressed = hit.cmd.clone();
+                        let command = v.pressed.clone();
+                        self.action(i, &command, target);
                         self.update();
                     }
                     return false;
-                } else if v.pressed == "media:seek" {
-                    if let Some(hit) = c.hits.iter().find(|hit| hit.cmd == "media:seek") {
+                } else if v.pressed.starts_with("tile:") {
+                    if !desktop::held() {
+                        v.pressed.clear();
+                        return false;
+                    }
+                    if old.as_ref().map(|h| h.b) != c.hovered().map(|h| h.b) {
+                        self.render(i)
+                    }
+                    return false;
+                } else if v.pressed == "component:Media:seek" {
+                    if let Some(hit) = c.hits.iter().find(|hit| hit.cmd == "component:Media:seek") {
                         c.scrub = Some(((c.mouse.0 - hit.b[0]) / hit.b[2]).clamp(0., 1.));
                     }
                 } else if v.pressed == "scroll" {
@@ -1057,6 +1074,10 @@ impl App {
                     let hot = c.hovered();
                     v.window.set_cursor_icon(
                         if hot.is_some_and(|a| {
+                            a.cmd.starts_with("tile:") || a.cmd.starts_with("arrange:")
+                        }) {
+                            tao::window::CursorIcon::Grab
+                        } else if hot.is_some_and(|a| {
                             !a.cmd.is_empty() && !matches!(a.cmd.as_str(), "drag" | "disabled")
                         }) {
                             tao::window::CursorIcon::Hand
@@ -1065,7 +1086,7 @@ impl App {
                         },
                     );
                     if old.as_ref().map(|a| a.b) == hot.map(|a| a.b)
-                        && !hot.is_some_and(|h| h.cmd == "media:seek")
+                        && !hot.is_some_and(|h| h.cmd == "component:Media:seek")
                     {
                         return false;
                     }
@@ -1073,7 +1094,9 @@ impl App {
                 self.render(i);
                 return false;
             }
-            WindowEvent::MouseWheel { delta, .. } if i == CAL => {
+            WindowEvent::MouseWheel { delta, .. }
+                if i == CAL || (i == DESK && self.state["pages"].as_u64().unwrap_or(0) > 1) =>
+            {
                 let amount = match delta {
                     MouseScrollDelta::LineDelta(_, y) => {
                         calendar::detents(y, desktop::wheel_lines())
@@ -1081,11 +1104,18 @@ impl App {
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / c.dpi / 60.,
                     _ => 0.,
                 };
-                let edited = f.commit().is_some();
-                if f.calendar.wheel(amount) || edited {
-                    self.render(CAL)
+                if i == DESK {
+                    cmd = grid::wheel(&mut self.page_delta, amount).into();
+                } else {
+                    let edited = f.commit().is_some();
+                    if f.calendar.wheel(amount) || edited {
+                        if edited {
+                            self.update();
+                        }
+                        self.render(CAL)
+                    }
+                    return false;
                 }
-                return false;
             }
             WindowEvent::MouseWheel { delta, .. } if matches!(i, SETTINGS | ALERT) => {
                 let edited = f.commit().is_some();
@@ -1150,7 +1180,15 @@ impl App {
                         }
                     }
                     v.pressed = name.into();
-                    if name == "media:seek"
+                    if i == BOARD
+                        && let Some(id) = name.strip_prefix("arrange:")
+                        && let Some(h) = &hit
+                    {
+                        v.board.start(&f.draft["o"], id, h.b, c.mouse);
+                        self.render(i);
+                        return false;
+                    }
+                    if name == "component:Media:seek"
                         && let Some(b) = hit.as_ref().map(|h| h.b)
                     {
                         c.scrub = Some(((c.mouse.0 - b[0]) / b[2]).clamp(0., 1.));
@@ -1172,6 +1210,7 @@ impl App {
                         )
                     }
                     if edited && i == CAL {
+                        self.update();
                         self.render(CAL);
                         return false;
                     }
@@ -1206,16 +1245,45 @@ impl App {
                             })
                         }
                     }
-                } else if v.pressed == "media:seek" {
+                } else if i == BOARD && v.pressed.starts_with("arrange:") {
+                    v.pressed.clear();
+                    v.board.track(&mut f.draft["o"], c);
+                    let apply =
+                        c.mouse.0 >= 0. && c.mouse.0 <= c.w && c.mouse.1 > 67. && c.mouse.1 <= c.h;
+                    if let Some(id) = v.board.release(&mut f.draft["o"], apply) {
+                        f.tile = id;
+                    }
+                    v.window.set_cursor_icon(tao::window::CursorIcon::Grab);
+                    self.render(i);
+                    return false;
+                } else if let Some(from) = v
+                    .pressed
+                    .strip_prefix("tile:")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    v.pressed.clear();
+                    if let Some(to) = name
+                        .strip_prefix("tile:")
+                        .and_then(|s| s.parse::<usize>().ok())
+                    {
+                        if from == to {
+                            cmd = name.into()
+                        } else {
+                            f.tile = ui::s(&grid::ids(&f.draft)[from]).into();
+                            let dest = ui::s(&grid::ids(&f.draft)[to]).to_owned();
+                            grid::insert_at(&mut f.draft, &f.tile, &dest, from < to);
+                            cmd = "preview".into()
+                        }
+                    }
+                } else if v.pressed == "component:Media:seek" {
                     v.pressed.clear();
                     if let Some(f) = c.scrub.take() {
-                        cmd = format!("media:seek:{f}");
+                        cmd = format!("component:Media:seek:{f}");
                     }
                     self.render(i);
                 } else if std::mem::take(&mut v.pressed) == name
                     && !name.starts_with("edit:")
                     && !matches!(name, "scroll" | "drag")
-                    && !name.starts_with("order:")
                 {
                     cmd = name.into()
                 }
@@ -1271,8 +1339,13 @@ fn main() {
     let events = builder.build();
     let proxy = events.create_proxy();
     let p = config::load();
-    let w = Weather::load(&p);
+    let w = if grid::has(&p, "Weather") {
+        Weather::load(&p)
+    } else {
+        Weather::default()
+    };
     let mut app = App {
+        samples: Default::default(),
         screens: desktop::screens(),
         drag: None,
         battery: desktop::on_battery(),
@@ -1298,23 +1371,26 @@ fn main() {
         lyric_source: "",
         lyric_track: V::Null,
         lyric_serial: 0,
-        player: media::start(proxy.clone()),
+        player: None,
         due: HashMap::new(),
         busy: HashSet::new(),
         visible: true,
         light: false,
         selected: None,
         size: (414., 164.),
+        page: 0,
+        page_delta: 0.,
+        reveal: String::new(),
         manual: 0,
         failures: 0,
         frames: 0,
     };
     app.panel(DESK, &events);
+    app.update();
     if std::env::args().any(|s| s == "--settings") {
         app.panel(SETTINGS, &events)
     }
 
-    app.update();
     app.refresh(false);
     let animation_start = Instant::now();
     let mut stats = stats::Monitor::default();
@@ -1341,6 +1417,16 @@ fn main() {
                     let changed = app.screens != topology;
                     if changed {
                         app.screens = topology;
+                        if let Some(board) = app.views[BOARD].as_ref() {
+                            let a = desktop::screen(&app.screens, &app.p).work;
+                            board
+                                .window
+                                .set_outer_position(PhysicalPosition::new(a.left, a.top));
+                            board.window.set_inner_size(tao::dpi::PhysicalSize::new(
+                                (a.right - a.left) as u32,
+                                (a.bottom - a.top) as u32,
+                            ));
+                        }
                         if let Some(v) = app.views[SETTINGS].as_mut() {
                             v.form.screens = app.screens.clone()
                         }
@@ -1389,9 +1475,10 @@ fn main() {
                     }
                     app.refresh(false);
                     if app.visible
+                        && grid::has(&app.p, "Media")
                         && app.media["playing"] == true
                         && app.media["timeline"].is_object()
-                        && (app.p["Motion"] != true || app.p["Weather"] != true)
+                        && (app.p["Motion"] != true || !grid::has(&app.p, "Weather"))
                     {
                         app.render(DESK);
                     }
@@ -1410,11 +1497,7 @@ fn main() {
                     app.move_desktop(true)
                 }
                 let motion = app.p["Motion"] == true;
-                let animated = motion
-                    && (app.p["Weather"] == true
-                        || app.media["playing"] == true
-                        || app.p["Pad"] == true && app.pad["status"] == "充电中"
-                        || app.p["Audio"] == true && app.audio["status"] == "充电中");
+                let animated = motion && app.components_animated();
                 let mut wake = maintenance;
                 if let Some(check) = gap_check {
                     if time >= check {
@@ -1433,9 +1516,9 @@ fn main() {
                         continue;
                     }
                     let transition = v.entering || v.form.animating() || v.c.transitioning;
-                    let looping = animated && (i == DESK || i == SETTINGS && v.form.tab < 2);
+                    let looping = animated && (i == DESK || i == SETTINGS && v.form.tab == 0);
                     if transition || looping {
-                        let period = if i == CAL && transition {
+                        let period = if matches!(i, CAL | BOARD) && transition {
                             if app.p["Eco"] == true { 33 } else { 16 }
                         } else if app.p["Eco"] == true {
                             200
@@ -1489,7 +1572,31 @@ fn main() {
             }
             Event::UserEvent(msg) => {
                 match msg {
+                    Msg::Samples(g, data) => {
+                        if g != app.samples.generation {
+                            return;
+                        }
+                        app.samples.values = data;
+                        app.state["samples"] = app.component_samples();
+                        if app.visible {
+                            app.render(DESK)
+                        }
+                        if app.views[SETTINGS]
+                            .as_ref()
+                            .is_some_and(|v| v.form.tab == 0)
+                        {
+                            app.render(SETTINGS)
+                        }
+                        return;
+                    }
                     Msg::Key(k) => {
+                        if app.views[BOARD].is_some() {
+                            if matches!(k, 27 | 13) {
+                                app.finish_board(k == 13);
+                                app.update();
+                            }
+                            return;
+                        }
                         if let Some(menu) = app.views[MENU].as_mut() {
                             match k {
                                 27 => app.close(MENU),
@@ -1529,11 +1636,29 @@ fn main() {
                         };
                         if let Some(v) = app.views[i].as_mut() {
                             let f = &mut v.form;
+                            if i == CAL
+                                && f.calendar.event_name.is_some()
+                                && matches!(k, 27 | 13 | 83)
+                            {
+                                if k == 27 {
+                                    f.edit.take();
+                                    f.calendar.action("event_cancel");
+                                    app.render(CAL);
+                                } else {
+                                    app.save_calendar_event(false);
+                                }
+                                return;
+                            }
+                            if i == CAL && k == 13 && f.calendar.picking {
+                                app.action(CAL, "use_countdown", target);
+                                return;
+                            }
                             if i == CAL && k != 27 {
                                 if f.edit.is_some() {
                                     if matches!(k, 13 | 83) {
                                         f.commit();
                                         v.window.set_focus();
+                                        app.update();
                                         app.render(CAL);
                                     }
                                 } else if matches!(k, 38 | 40) {
@@ -1580,7 +1705,7 @@ fn main() {
                     }
                     Msg::CoverReady(g, track, cover) => {
                         if g != app.generation
-                            || app.p["Media"] != true
+                            || !grid::has(&app.p, "Media")
                             || !media::same_track(&track, &app.media)
                         {
                             return;
@@ -1600,7 +1725,7 @@ fn main() {
                         app.lyric_source = source;
                     }
                     Msg::MediaChanged => {
-                        if app.p["Media"] == true {
+                        if grid::has(&app.p, "Media") {
                             app.due.remove("media");
                             app.refresh(false);
                         }
@@ -1611,7 +1736,7 @@ fn main() {
                             return;
                         }
                         app.busy.remove("media");
-                        if app.p["Media"] != true {
+                        if !grid::has(&app.p, "Media") {
                             return;
                         }
                         if !app.due.contains_key("media") {
@@ -1636,7 +1761,7 @@ fn main() {
                             .iter()
                             .any(|&k| value[k] != app.media[k])
                             && let Some(view) = app.views[DESK].as_mut()
-                            && view.pressed == "media:seek"
+                            && view.pressed == "component:Media:seek"
                         {
                             view.pressed.clear();
                             view.c.scrub = None;

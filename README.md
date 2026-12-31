@@ -1,51 +1,58 @@
 <p align="center">
-  <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v4.2.0 · Windows 11 原生 Rust 透明桌面组件">
+  <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v4.3.0 · Windows 11 原生 Rust 透明桌面组件">
 </p>
 
 <p align="center">
-  <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.2.0/DeskGlimpse.exe"><img src="docs/download.svg" width="220" alt="下载单文件版 EXE"></a>
+  <a href="https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse.exe"><img src="docs/download.svg" width="220" alt="下载单文件版 EXE"></a>
 </p>
 
 <p align="center">
-  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.2.0">v4.2.0 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">运行说明</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
+  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.3.0">v4.3.0 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">运行说明</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
 </p>
 
-**DeskGlimpse** 是一款 Windows 11 透明桌面组件。看时间、月历和天气，记录每日备忘，查看耳机与手柄电量，或在桌面切歌、看同步歌词。组件可以拖到任意显示器，打开其他应用时留在窗口后面。
+**DeskGlimpse** 是一款适用于 Windows 11 的透明桌面工具。你可以把时间、天气和设备电量放在第一页，把番茄钟和系统性能放在第二页，也可以只留一个音乐播放器。滚动鼠标滚轮即可翻页。
 
-**v4.2.0** 使用 Rust、Win32、Direct2D 和 DirectWrite，无需 WebView2 或 .NET。下载后双击 `DeskGlimpse.exe` 即可使用。黑武士 4 的电量服务已集成在同一个文件里。
+**[下载 DeskGlimpse v4.3.0（Windows x64）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.3.0/DeskGlimpse.exe)** · [更新说明与 SHA-256 校验值](https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.3.0)
 
-## 中文视频介绍
+双击单个 EXE 即可运行。界面由 Rust、Win32、Direct2D 和 DirectWrite 实现，无需 WebView2 或 .NET。主程序使用普通权限，可选的手柄电量服务也集成在同一文件中。
 
-[![观看 DeskGlimpse 中文介绍，时长 1 分 07 秒](docs/preview-zh-CN.jpg)](https://raw.githubusercontent.com/huahai0202/DeskGlimpse/main/docs/DeskGlimpse-zh-CN.mp4)
+## v4.3.0 新增功能
 
-[观看或下载视频（1080p，中文旁白与字幕）](https://raw.githubusercontent.com/huahai0202/DeskGlimpse/main/docs/DeskGlimpse-zh-CN.mp4)
+- **自由分页**　从 23 个组件中挑选常用项。进入「展开整理」新增页面，跨页拖动组件，或删除空页。第一页没放满也能用下一页。
+- **主题与布局**　六种主题色，支持单列、双列、跨列及每个组件独立的大小、颜色和不透明度。可选择显示器、拖动定位、吸附边缘或锁定位置。
+- **桌面快捷操作**　直接开关移动热点、调整音量、切换麦克风静音。网络延迟可测网关、指定 IPv4，或测量 ChatGPT 网站的 HTTPS 响应时间。
+- **Codex 额度**　通过本机 Cockpit Tools CLI 查看脱敏账号、5 小时和每周剩余额度。浏览账号后需确认才能切换。
+- **本地备份**　保存设置、备忘或休息日时，程序会尝试在 `%LOCALAPPDATA%\DeskGlimpse\Backups` 保留当前和上一份文件。备忘为明文，请勿公开分享备份。
 
-视频使用演示数据，展示了桌面电量、月历备忘、音乐控制和组件整理。自由分页、番茄钟、网络延迟等功能来自开发版，尚未包含在 v4.2.0 下载包中。
+## 23 个组件
 
-## 新版亮点
+| 用途 | 可选组件 |
+| --- | --- |
+| 日程与天气 | 时间与日期、天气与气温、近期备忘、倒数日、下班倒计时、休假倒计时 |
+| 设备与音频 | 蓝牙耳机、手柄、音乐播放器、输出音量、麦克风、音频频谱 |
+| 专注与时间 | 番茄钟、久坐提醒、时间进度、开机时长 |
+| 网络与系统 | 实时网速、网络延迟、移动热点、系统性能、硬件温度、磁盘空间 |
+| 开发工具 | Codex 额度 |
 
-- **透明月历**　点击日期打开月历，滚动一格切换一个月。点击年月快速跳转，选中日期查看农历、节日、周数和距今天数。休、班标记覆盖 2026 年和 2027 年。
-- **每日备忘**　点选日期后在底部输入，回车保存，Esc 取消，清空后回车删除。用左右箭头跳转到前后有备忘的日期。备忘保存在本机当前用户的注册表中。
-- **同步歌词**　在「模块」中指定 FLAC 所在目录，支持逐字高亮和单行、双行显示。歌词功能默认关闭。另行开启联网匹配后，本地未匹配时会将歌名和歌手发给 LRCLIB。
-- **自由组合**　在「模块」中拖动调整顺序，或切换为「仅显示播放器」。在「外观」中分别调整月历和设置窗口的透明度。
-
-- **音乐控制**　通过 Windows 媒体会话显示封面、歌名和艺人。点击上一首、播放或暂停、下一首，悬停进度条查看时间，点击或拖动跳转。播放器未开放的操作会变灰。暂停时保留歌曲栏，停止播放后自动收起。仅播放器模式会保留等待提示。
-- **多屏布局**　在「通用」页选择显示器和四角位置，或拖动组件自由摆放。支持边缘吸附、锁定位置和断屏回退。
-- **设备电量**　在「模块」页分别设置耳机和手柄的显示名称，留空恢复默认值。设备连接时图标渐亮，充电时电量条显示流光。短暂读取失败时保留最近的有效值。
-- **动态帧率**　天气动画保留 120 帧，接电时默认 20 FPS，电池供电时 10 FPS，节能模式 5 FPS。桌面被遮挡后暂停绘制，约 5 秒后释放绘图缓存。
-- **显示修复**　修复设置窗口最大化时反复缩放的问题，减少打开时的颜色闪烁。切歌时优先更新时长和进度，封面随后加载。
+[查看组件用法和数据来源](rust/README.md#自由组合布局)
 
 ## 快速上手
 
-1. 启动主程序，按 <kbd>Win</kbd> + <kbd>D</kbd> 查看桌面。双击组件可手动刷新，右键可打开设置或退出。点击日期或在「设置 → 通用」切换月历，鼠标在月历上向上滚动查看上个月，向下滚动查看下个月。
-2. 在 **设置 → 模块** 中选择要显示的内容。在 **外观** 中调整字体、明暗、缩放、设备顺序和间距，桌面会同步预览。
-3. 需要天气时，在 **设置 → 天气** 中[配置和风天气](#配置和风天气)。只看时间和设备电量可以离线使用。
-4. 点击 **保存** 或按 <kbd>Ctrl</kbd> + <kbd>S</kbd> 应用更改。点击 **取消** 可撤销预览。
+1. 启动程序，按 <kbd>Win</kbd> + <kbd>D</kbd> 查看桌面。右键组件打开「设置」或退出。
+2. 在「组件」里添加、移除或拖动排序。选中卡片可调整样式，点击「仅显示此项」可单独显示一个组件。
+3. 点击「展开整理」管理页面。将组件拖到目标页，点击「完成整理」，再按 <kbd>Ctrl</kbd> + <kbd>S</kbd> 保存。
+4. 在「外观」调整字体、缩放和透明度，在「布局」调整显示器、位置和间距，在「通用」管理登录启动、节能和动画。
+5. 点击日期打开月历，选中一天可写备忘、设置休息日或倒数日。近期备忘显示从今天起七天内的安排。
 
 <p align="center">
-  <img src="docs/rust-settings.png" width="680" alt="Rust 版透明设置窗口，预览时钟、天气、设备与音乐控制">
-  <br><sub>原生 Rust 版设置预览，使用模拟数据。</sub>
+  <img src="docs/rust-settings.png" width="680" alt="DeskGlimpse 组件设置，左侧拖动排序，右侧调整选中组件的样式">
 </p>
+
+## 音乐与设备
+
+- **音乐播放**　通过 Windows 媒体会话显示封面、歌名和艺人，可切歌、暂停或拖动进度条。播放器未开放的操作会变灰。
+- **同步歌词**　在「组件 → 音乐播放器 → 歌词设置」中指定 FLAC 目录，支持逐字高亮及单行、双行显示。联网匹配需另行开启，开启后本地未匹配的歌名和歌手会发送到 LRCLIB。
+- **设备电量**　选中蓝牙耳机或手柄，进入「设备设置」自定义名称。设备连接时图标渐亮，充电时电量条显示流光。
 
 ## 一个程序，两种运行方式
 
@@ -56,7 +63,7 @@
 ## 配置和风天气
 
 1. 在[和风控制台](https://console.qweather.com/project)创建项目，添加 **API KEY** 类型的凭据。按需启用下表中的接口。可参阅[项目与凭据说明](https://dev.qweather.com/docs/configuration/project-and-key/)。
-2. 从[控制台设置](https://console.qweather.com/setting)复制个人 **API Host**，在组件的 **设置 → 天气** 中填写 Host 和 API Key，点击 **测试连接**。
+2. 从[控制台设置](https://console.qweather.com/setting)复制个人 **API Host**，在组件的 **设置 → 组件 → 天气与气温 → 天气设置** 中填写 Host 和 API Key，点击 **测试连接**。
 3. 输入城市名或拼音，点击 **搜索** 并选中结果，再点击 **保存**。默认地点是安徽宣州，也可输入 `名称,纬度,经度`，例如 `宣州,30.94658,118.7495`。
 
 | 需要的功能 | 在和风控制台启用 |
@@ -79,7 +86,7 @@
 | **气象预警** | 按级别排列，红色和橙色优先，图标可开启呼吸动画 | 点击预警展开透明详情，再点同一条收起，点击其他预警可切换。超过三条可展开查看全部，解除或到期后自动移除。点击单条预警右侧的 × 可移除，在「设置 → 通用」可恢复当前地点已移除的有效预警。 |
 | **明日降温** | 明日最高温比今天低至少 5°C，阈值可调 | 点击关闭当天的降温提醒 |
 
-这些功能可在 **设置 → 天气** 中分别开关。提醒只显示在组件内，不发送系统通知。
+这些功能可在 **设置 → 组件 → 天气与气温 → 天气设置** 中分别开关。提醒只显示在组件内，不发送系统通知。
 
 <details>
 <summary><strong>刷新频率和数据来源</strong></summary>

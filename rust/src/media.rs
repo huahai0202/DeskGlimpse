@@ -23,7 +23,7 @@ use windows::Media::{
 
 pub type Cover = std::sync::Arc<[u8]>;
 pub const SIDE: u32 = 192;
-fn decode(bytes: &[u8]) -> Option<Cover> {
+pub fn decode(bytes: &[u8]) -> Option<Cover> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;

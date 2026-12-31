@@ -27,6 +27,39 @@ pub type Box4 = [f32; 4];
 pub const WHITE: u32 = 0xfff7faff;
 pub const MUTED: u32 = 0xffd0d9e4;
 pub const ACC: u32 = 0xffa8d9ff;
+// Light foreground and high-contrast ink for pale wallpapers.
+pub const THEMES: [(&str, u32, u32); 6] = [
+    ("晴蓝", ACC, 0xff005a80),
+    ("薰衣草", 0xffcbb6ff, 0xff593491),
+    ("玫瑰", 0xffffabc9, 0xff982455),
+    ("蜜桃", 0xffffb794, 0xff983a16),
+    ("琥珀", 0xffffd475, 0xff804e00),
+    ("薄荷", 0xff8ee4cc, 0xff096451),
+];
+fn themed(index: usize, v: u32) -> u32 {
+    if index == 0 {
+        return v;
+    }
+    let (_, light, dark) = THEMES[index];
+    let rgb = match v & 0xffffff {
+        0xa8d9ff | 0x8ee1ff | 0x86dafa | 0x73d7ff | 0x84d7ff | 0xa1dfff | 0xb9e3ff | 0xc3e5ff
+        | 0xc8e8ff | 0x87cdff | 0x4894cd | 0x4691ce | 0x4eaaf9 | 0x5bb7ff | 0x5bc6ff | 0x45adff
+        | 0x417faa => light,
+        0x005a80 | 0x075989 | 0x08698b | 0x005683 => dark,
+        _ => return v,
+    };
+    (v & 0xff000000) | (rgb & 0xffffff)
+}
+#[test]
+fn theme_preserves_semantics() {
+    for i in 0..THEMES.len() {
+        assert_eq!(themed(i, ACC), THEMES[i].1);
+        assert_eq!(themed(i, 0x42a8d9ff) >> 24, 0x42);
+        for color in [WHITE, 0xffff7676, 0xffffcc72, 0xff88dfff, 0xff87d9ff] {
+            assert_eq!(themed(i, color), color);
+        }
+    }
+}
 pub const INK: u32 = 0xff14283b;
 pub const LINE: u32 = 0x32ffffff;
 pub const UI: &str = "Microsoft YaHei UI";
@@ -166,8 +199,6 @@ struct Label {
 }
 pub struct Canvas {
     pub removed: Option<(usize, std::time::Instant)>,
-    pub partial: bool,
-    pub zoom: f32,
     pub speed: f32,
     pub motion: bool,
     pub lyrics: crate::lyrics::Lines,
@@ -182,11 +213,15 @@ pub struct Canvas {
     target: ID2D1RenderTarget,
     pages: std::collections::VecDeque<(chrono::NaiveDate, ID2D1Bitmap)>,
     page_font: String,
+    cards: HashMap<String, ID2D1Bitmap>,
     brush: ID2D1SolidColorBrush,
     write: IDWriteFactory,
     layouts: HashMap<(String, String, i32, i32, bool, bool), IDWriteTextLayout>,
     bitmaps: HashMap<String, ([u32; 2], ID2D1Bitmap)>,
     atlas: Option<(String, crate::atlas::Atlas, usize)>,
+    tint: Option<u32>,
+    theme: usize,
+    strength: f32,
     pub opacity: u8,
     dib: Option<Dib>,
     client: RECT,
@@ -225,20 +260,22 @@ impl Canvas {
                 dc_target: target,
                 pages: Default::default(),
                 page_font: String::new(),
+                cards: HashMap::new(),
                 write,
                 brush,
                 layouts: HashMap::new(),
                 bitmaps: HashMap::new(),
                 meters: [None; 10],
                 removed: None,
-                partial: false,
                 transitioning: false,
                 atlas: None,
+                tint: None,
+                theme: 0,
+                strength: 1.,
                 opacity: 255,
                 dib: None,
                 client: RECT::default(),
                 cover: None,
-                zoom: 1.,
                 speed: 1.,
                 motion: true,
                 lyrics: Default::default(),
@@ -307,15 +344,14 @@ impl Canvas {
                 right: origin.x + x,
                 bottom: origin.y + y,
             };
-            self.partial &=
-                self.dpi == w.scale_factor() as f32 && self.client == client && self.dib.is_some();
             if self.dpi != w.scale_factor() as f32 {
                 self.pages.clear();
+                self.cards.clear();
             }
             self.dpi = w.scale_factor() as f32;
             self.w = x as f32 / self.dpi;
             self.h = y as f32 / self.dpi;
-            if !self.partial {
+            {
                 self.tr = [0., 0., 1.];
                 self.hits.clear();
             }
@@ -333,13 +369,14 @@ impl Canvas {
             {
                 let d = Dib::new(width, height)?;
                 self.pages.clear();
+                self.cards.clear();
                 self.dc_target.BindDC(d.dc, &client)?;
                 self.client = client;
                 self.dib = Some(d);
             }
             self.target.SetDpi(96. * self.dpi, 96. * self.dpi);
             self.target.BeginDraw();
-            if !self.partial {
+            {
                 self.target.Clear(Some(&color(0)));
             }
             Ok(())
@@ -381,9 +418,16 @@ impl Canvas {
             bottom: b + (y + h) * z,
         }
     }
-    pub fn erase(&self) {
+    pub fn segment(&self, from: [f32; 2], to: [f32; 2], col: u32) {
+        let [x, y, z] = self.tr;
+        let point = |[a, b]: [f32; 2]| Vector2 {
+            X: x + a * z,
+            Y: y + b * z,
+        };
         unsafe {
-            self.target.Clear(Some(&color(0)));
+            self.brush.SetColor(&color(themed(self.theme, col)));
+            self.target
+                .DrawLine(point(from), point(to), &self.brush, 1.7 * z, None);
         }
     }
     pub fn clear_pages(&mut self) {
@@ -436,6 +480,40 @@ impl Canvas {
         }
         Ok(())
     }
+    // The board owns a frozen snapshot. Cache only card content so the frame and
+    // drop indicator can still respond to the pointer on every redraw.
+    pub fn board_bitmap(&mut self, id: &str, b: Box4, draw: impl FnOnce(&mut Self)) -> Result<()> {
+        unsafe {
+            if !self.cards.contains_key(id) {
+                let size = D2D_SIZE_F {
+                    width: b[2],
+                    height: b[3],
+                };
+                let layer = self.target.CreateCompatibleRenderTarget(
+                    Some(&size),
+                    None,
+                    None,
+                    D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+                )?;
+                layer.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                layer.BeginDraw();
+                layer.Clear(Some(&color(0)));
+                let original = std::mem::replace(&mut self.target, (*layer).clone());
+                draw(self);
+                self.target = original;
+                layer.EndDraw(None, None)?;
+                self.cards.insert(id.into(), layer.GetBitmap()?);
+            }
+            self.target.DrawBitmap(
+                &self.cards[id],
+                Some(&self.rect(b)),
+                1.,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+        }
+        Ok(())
+    }
     pub fn clip(&mut self, b: Box4) {
         let r = self.rect(b);
         self.clip_y = (r.top, r.bottom);
@@ -461,6 +539,9 @@ impl Canvas {
         );
     }
     pub fn boxed(&self, b: Box4, r: f32, v: u32, edge: u32) {
+        self.swatch(b, r, themed(self.theme, v), themed(self.theme, edge))
+    }
+    pub fn swatch(&self, b: Box4, r: f32, v: u32, edge: u32) {
         if b[2] <= 0. || b[3] <= 0. {
             return;
         }
@@ -735,7 +816,7 @@ impl Canvas {
                     )
                 }
             }
-            self.brush.SetColor(&color(col));
+            self.brush.SetColor(&self.text_color(col));
             self.target.DrawTextLayout(
                 Vector2 {
                     X: r.left + dx,
@@ -777,7 +858,7 @@ impl Canvas {
                     )
                 }
             }
-            self.brush.SetColor(&color(col));
+            self.brush.SetColor(&self.text_color(col));
             self.target.DrawTextLayout(
                 Vector2 { X: x, Y: y },
                 &l,
@@ -796,6 +877,30 @@ impl Canvas {
         self.old_cover = None;
         self.cover = None;
         self.labels.remove(&4);
+    }
+    pub fn set_theme(&mut self, options: &crate::V) {
+        let next = options["Theme"]
+            .as_u64()
+            .filter(|v| *v < THEMES.len() as u64)
+            .unwrap_or(0) as usize;
+        if next != self.theme {
+            self.theme = next;
+            self.pages.clear();
+            self.cards.clear();
+        }
+    }
+    pub fn style(&mut self, col: u32, alpha: f32) {
+        self.strength = alpha;
+        self.tint = (col != 0).then_some(col);
+        unsafe {
+            self.brush.SetOpacity(alpha);
+        }
+    }
+    fn text_color(&self, col: u32) -> D2D1_COLOR_F {
+        color(self.tint.map_or_else(
+            || themed(self.theme, col),
+            |t| (col & 0xff000000) | (t & 0xffffff),
+        ))
     }
     pub fn set_cover(&mut self, pixels: Option<&crate::media::Cover>) {
         let Some(pixels) = pixels else {
@@ -854,7 +959,7 @@ impl Canvas {
                 self.target.DrawBitmap(
                     old,
                     Some(&self.rect(b)),
-                    1. - t,
+                    self.strength * (1. - t),
                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                     None,
                 );
@@ -868,7 +973,7 @@ impl Canvas {
             self.target.DrawBitmap(
                 bitmap,
                 Some(&self.rect(b)),
-                t,
+                self.strength * t,
                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                 None,
             );
@@ -1001,7 +1106,7 @@ impl Canvas {
             self.target.DrawBitmap(
                 bmp,
                 Some(&dst),
-                opacity,
+                self.strength * opacity,
                 if frame.is_some() {
                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
                 } else {

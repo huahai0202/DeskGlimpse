@@ -1,0 +1,662 @@
+use super::*;
+pub(super) struct Tile<'a> {
+    pub(super) id: &'a str,
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) w: f32,
+    pub(super) h: f32,
+    pub(super) z: f32,
+    row: usize,
+}
+#[derive(Default)]
+pub(super) struct Page<'a> {
+    pub(super) tiles: Vec<Tile<'a>>,
+    pub(super) height: f32,
+}
+pub(super) const FOOTER: f32 = 22.;
+// Import the old automatic break once. Invisible tiles keep their stored order.
+pub fn init_pages(p: &mut V, d: &V) {
+    let cuts = breaks(p).unwrap_or_else(|| {
+        layout(d)
+            .1
+            .iter()
+            .skip(1)
+            .filter_map(|page| page.tiles.first())
+            .filter_map(|t| ids(p).iter().position(|id| id == t.id))
+            .collect()
+    });
+    set_breaks(p, cuts);
+}
+pub(super) fn layout(d: &V) -> (f32, Vec<Page<'_>>) {
+    let p = &d["o"];
+    let single = p["Grid"]["single"][index(p)] == true;
+    let gap = p["Gap"].as_f64().unwrap_or(36.) as f32 * 0.5;
+    let dy = p["RowGap"].as_f64().unwrap_or(16.) as f32;
+    let width = if single { 344. } else { 440. + gap };
+    let mut tiles = Vec::new();
+    for component in components::enabled(p) {
+        let id = component.id;
+        let wide = single || style(p, id, "span") == 1;
+        let cell = if wide { width } else { 220. };
+        let Some((w, h, z)) = component.measure(d, cell, [0.84, 1., 1.19][style(p, id, "size")])
+        else {
+            continue;
+        };
+        let x = (cell - w * z) / 2.;
+        tiles.push((
+            wide,
+            Tile {
+                id,
+                x,
+                y: 0.,
+                row: 0,
+                w,
+                h,
+                z,
+            },
+        ));
+    }
+    let manual = breaks(p);
+    let mut cuts = manual
+        .iter()
+        .flatten()
+        .map(|&n| {
+            let first = &ids(p)[..n];
+            tiles
+                .iter()
+                .take_while(|(_, t)| first.iter().any(|v| v == t.id))
+                .count()
+        })
+        .collect::<Vec<_>>();
+    let limit = d["pageHeight"].as_f64().unwrap_or(f64::INFINITY) as f32;
+    let mut rows = Vec::new();
+    // Pack consecutive half-width tiles beside tall content, without crossing
+    // full-width sections or changing the reading order. Keep each group atomic.
+    let mut start = 0;
+    while start < tiles.len() {
+        let mut end = start + 1;
+        let mut height = tiles[start].1.h * tiles[start].1.z;
+        if !cuts.contains(&end) && !tiles[start].0 && tiles.get(end).is_some_and(|t| !t.0) {
+            let second = &mut tiles[end].1;
+            second.x += 220. + gap;
+            let right = second.h * second.z;
+            let left_shorter = height < right;
+            let mut used = height.min(right);
+            height = height.max(right);
+            end += 1;
+            while !cuts.contains(&end) && end < tiles.len() && !tiles[end].0 {
+                let t = &mut tiles[end].1;
+                let bottom = used + dy + t.h * t.z;
+                if bottom > height {
+                    break;
+                }
+                if !left_shorter {
+                    t.x += 220. + gap;
+                }
+                t.y = used + dy;
+                used = bottom;
+                end += 1;
+            }
+            let short = start + usize::from(!left_shorter);
+            let offset = ((height - used) * 0.5).min(12.);
+            tiles[short].1.y += offset;
+            for (_, tile) in &mut tiles[start + 2..end] {
+                tile.y += offset;
+            }
+        }
+        rows.push((start..end, height));
+        start = end;
+    }
+    // Only legacy layouts use available height. A manual break takes priority.
+    let mut pages = Vec::new();
+    let mut page = Page::default();
+    let mut stream = tiles.into_iter();
+    let mut row = 0;
+    for (range, height) in rows {
+        while cuts.first() == Some(&range.start) {
+            cuts.remove(0);
+            pages.push(std::mem::take(&mut page));
+        }
+        if manual.is_none() && !page.tiles.is_empty() && page.height + dy + height > limit {
+            pages.push(std::mem::take(&mut page));
+        }
+        let top = if page.tiles.is_empty() {
+            0.
+        } else {
+            page.height + dy
+        };
+        if page.tiles.is_empty() {
+            row = 0;
+        }
+        page.height = top + height;
+        for (_, mut t) in stream.by_ref().take(range.len()) {
+            t.y += top;
+            t.row = row;
+            page.tiles.push(t);
+        }
+        row += 1;
+    }
+    pages.push(page);
+    if d["organize"] == true {
+        pages.extend(cuts.iter().map(|_| Page::default()));
+    } else {
+        pages.retain(|page| !page.tiles.is_empty());
+        if pages.is_empty() {
+            pages.push(Page::default());
+        }
+    }
+    (width, pages)
+}
+pub fn paginate(d: &mut V, available: f32, requested: usize) -> usize {
+    // A single page has no navigation bar, so let it use the entire work area.
+    d["pageHeight"] = json!(available.max(90.));
+    let pages = match layout(d).1 {
+        pages if pages.len() == 1 => pages,
+        _ => {
+            d["pageHeight"] = json!((available - FOOTER).max(90.));
+            layout(d).1
+        }
+    };
+    let count = pages.len();
+    let reveal = s(&d["reveal"]);
+    let current = pages
+        .iter()
+        .position(|p| p.tiles.iter().any(|t| t.id == reveal))
+        .unwrap_or(requested.min(count - 1));
+    d["pages"] = json!(count);
+    d["page"] = json!(current);
+    current
+}
+pub fn wheel(delta: &mut f32, amount: f32) -> &'static str {
+    if *delta * amount < 0. {
+        *delta = 0.;
+    }
+    *delta += amount;
+    if delta.abs() < 1. {
+        return "";
+    }
+    let up = *delta > 0.;
+    *delta = delta.fract();
+    if up { "page:prev" } else { "page:next" }
+}
+fn draw_tile(c: &mut Canvas, d: &V, frame: usize, preview: bool, tile: &Tile<'_>) {
+    let &Tile {
+        id, x, y, w, h, z, ..
+    } = tile;
+    let p = &d["o"];
+    let dark = d["dark"] == true;
+    let fg = if dark { INK } else { WHITE };
+    let tr = c.tr;
+    c.tr = [tr[0] + x * tr[2], tr[1] + y * tr[2], tr[2] * z];
+    c.font = s(&p["Font"]).into();
+    c.shadow = if dark { 0xaaffffff } else { 0x88020913 };
+    let color = COLORS[style(p, id, "color")];
+    c.style(color, 1. - style(p, id, "opacity") as f32 * 0.15);
+    if !preview {
+        c.fill([0., 0., w, h], 0., 0x03000000)
+    }
+    let component = components::get(id).expect("registered tile");
+    let accent = if color != 0 {
+        color
+    } else if dark {
+        0xff005a80
+    } else {
+        ACC
+    };
+    (component.render)(
+        c,
+        components::View {
+            data: d,
+            id: component.id,
+            w,
+            h,
+            frame,
+            preview,
+            fg,
+            accent,
+        },
+    );
+    c.style(0, 1.);
+    c.tr = tr;
+}
+
+pub(super) fn board_size(count: usize, w: f32, h: f32, pw: f32, ph: f32) -> (usize, f32) {
+    let mut best = (1, 0.);
+    for cols in 1..=count {
+        let rows = count.div_ceil(cols);
+        let scale = (w / (cols as f32 * pw))
+            .min(h / (rows as f32 * ph))
+            .min(1.15);
+        if scale > best.1 {
+            best = (cols, scale);
+        }
+    }
+    best
+}
+
+type Point = (f32, f32);
+struct Moving {
+    id: String,
+    grip: Point,
+    last: Point,
+    size: Point,
+    original: V,
+}
+struct Tween {
+    start: std::time::Instant,
+    from: Box4,
+    to: Box4,
+}
+impl Tween {
+    fn at(&self, now: std::time::Instant, speed: f32) -> Box4 {
+        let t = (now.duration_since(self.start).as_secs_f32() * speed / 0.19).min(1.);
+        if t >= 1. {
+            return self.to;
+        }
+        std::array::from_fn(|i| self.to[i] + (self.from[i] - self.to[i]) * (1. - t).powi(3))
+    }
+}
+#[derive(Default)]
+pub struct BoardMotion {
+    moving: Option<Moving>,
+    poses: std::collections::HashMap<String, Tween>,
+}
+impl BoardMotion {
+    pub fn start(&mut self, p: &V, id: &str, b: Box4, mouse: Point) {
+        self.moving = Some(Moving {
+            id: id.into(),
+            grip: (mouse.0 - b[0], mouse.1 - b[1]),
+            last: mouse,
+            size: (b[2], b[3]),
+            original: p["Grid"].clone(),
+        });
+    }
+    pub fn track(&mut self, p: &mut V, c: &Canvas) {
+        let Some(m) = &mut self.moving else { return };
+        let (x, y) = c.mouse;
+        // Don't let the reflow itself start a second move under a stationary cursor.
+        if (x - m.last.0).hypot(y - m.last.1) < 7. {
+            return;
+        }
+        // Share gutters between adjacent cells, so a drop in a narrow gap still lands.
+        let distance = |b: Box4| {
+            let dx = (x - (b[0] + b[2] * 0.5)).abs() - b[2] * 0.5;
+            let dy = (y - (b[1] + b[3] * 0.5)).abs() - b[3] * 0.5;
+            dx.max(0.).hypot(dy.max(0.))
+        };
+        let area = c
+            .hits
+            .iter()
+            .find(|h| h.cmd.starts_with("drop:") && inside(h.b, c.mouse));
+        let Some(area) = area else { return };
+        let Ok(page) = area.cmd[5..].parse::<usize>() else {
+            return;
+        };
+        let hit = c
+            .hits
+            .iter()
+            .filter(|h| {
+                h.cmd.starts_with("arrange:")
+                    && inside(area.b, (h.b[0] + h.b[2] / 2., h.b[1] + h.b[3] / 2.))
+            })
+            .min_by(|a, b| distance(a.b).total_cmp(&distance(b.b)));
+        let Some(hit) = hit.filter(|h| distance(h.b) <= 18.) else {
+            if append_to_page(p, &m.id, page) {
+                m.last = c.mouse;
+            }
+            return;
+        };
+        let Some(id) = hit.cmd.strip_prefix("arrange:") else {
+            return;
+        };
+        if id == m.id {
+            return;
+        }
+        let after = x >= hit.b[0] + hit.b[2] * 0.5;
+        if insert_at(p, &m.id, id, after) {
+            m.last = c.mouse;
+        }
+    }
+    pub fn release(&mut self, p: &mut V, apply: bool) -> Option<String> {
+        let m = self.moving.take()?;
+        if !apply {
+            p["Grid"] = m.original;
+            return None;
+        }
+        Some(m.id)
+    }
+    pub(super) fn position(
+        &mut self,
+        id: &str,
+        target: Box4,
+        now: std::time::Instant,
+        speed: f32,
+    ) -> Box4 {
+        let t = self.poses.entry(id.into()).or_insert(Tween {
+            start: now,
+            from: target,
+            to: target,
+        });
+        if t.to != target {
+            t.from = t.at(now, speed);
+            t.to = target;
+            t.start = now;
+        }
+        if speed <= 0. {
+            target
+        } else {
+            t.at(now, speed)
+        }
+    }
+}
+
+fn board_card(
+    c: &mut Canvas,
+    d: &V,
+    t: &Tile<'_>,
+    [x, y, cell, h]: Box4,
+    z: f32,
+    lifted: bool,
+    hot: bool,
+) {
+    let light = d["dark"] == true;
+    let fg = if light { INK } else { WHITE };
+    let tint = if light { 0xff166698 } else { ACC };
+    let b = [x, y, cell, h];
+    let line = if hot || lifted {
+        tint
+    } else if light {
+        0x24001122
+    } else {
+        0x20ffffff
+    };
+    if lifted {
+        c.fill([x - 3., y + 6., cell + 6., h + 3.], 12., 0x60020b17);
+    }
+    c.boxed(
+        b,
+        10. * z,
+        if lifted {
+            if light { 0xffe5f3ff } else { 0xff29445e }
+        } else if hot {
+            0x285bb7ff
+        } else if light {
+            0x40ffffff
+        } else {
+            0x0dffffff
+        },
+        line,
+    );
+    let mark = c.hits.len();
+    let scale = ((cell - 14. * z) / t.w)
+        .min((h - 8. * z) / t.h)
+        .min(t.z * z)
+        .max(0.001);
+    let tile = Tile {
+        x: x + (cell - t.w * scale) / 2.,
+        y: y + (h - t.h * scale) / 2.,
+        z: scale,
+        ..*t
+    };
+    c.clip(b);
+    if (t.id == "Media" && components::media_height(d) == 0.)
+        || (t.id == "RecentMemos" && d["memos"].as_array().is_none_or(Vec::is_empty))
+    {
+        c.text(b, name(t.id), 13. * z, fg, true, 0);
+    } else {
+        let local = Tile {
+            x: tile.x - x,
+            y: tile.y - y,
+            ..tile
+        };
+        if c.board_bitmap(t.id, b, |canvas| draw_tile(canvas, d, 0, true, &local))
+            .is_err()
+        {
+            draw_tile(c, d, 0, true, &tile);
+        }
+    }
+    c.pop();
+    c.font = UI.into();
+    c.shadow = 0;
+    c.hits.truncate(mark);
+}
+pub fn overview(c: &mut Canvas, d: &V, motion: &mut BoardMotion) {
+    let (width, pages) = layout(d);
+    let p = &d["o"];
+    let height = pages.iter().map(|pg| pg.height).fold(240f32, f32::max) + 48.;
+    let (pw, ph) = (width + 54., height + 78.);
+    let (cols, z) = board_size(
+        pages.len(),
+        (c.w - 32.).max(1.),
+        (c.h - 88.).max(1.),
+        pw,
+        ph,
+    );
+    let rows = pages.len().div_ceil(cols);
+    let x0 = (c.w - cols as f32 * pw * z) / 2.;
+    let y0 = 72. + (c.h - 88. - rows as f32 * ph * z) / 2.;
+
+    c.font = UI.into();
+    c.shadow = 0;
+    c.fill([0., 0., c.w, c.h], 0., 0xf2141e2d);
+    c.text([28., 12., 140., 44.], "桌面整理", 20., WHITE, true, -1);
+    if c.w > 640. {
+        c.text(
+            [140., 12., c.w - 500., 44.],
+            &format!("{} 页  ·  {} 个组件", pages.len(), ids(p).len()),
+            13.,
+            MUTED,
+            false,
+            -1,
+        );
+    }
+    if pages.len() < CATALOG.len() {
+        button(
+            c,
+            [c.w - 344., 16., 106., 36.],
+            "board:add",
+            "＋ 新增页面",
+            false,
+        );
+    }
+    button(
+        c,
+        [c.w - 226., 16., 92., 36.],
+        "board:cancel",
+        "取消",
+        false,
+    );
+    button(
+        c,
+        [c.w - 122., 16., 96., 36.],
+        "board:done",
+        "完成整理",
+        true,
+    );
+    c.fill([24., 67., c.w - 48., 1.], 0., LINE);
+    let light = d["dark"] == true;
+    let bg = if light { 0xffdce6ee } else { 0xff1e2b3c };
+    let fg = if light { INK } else { WHITE };
+    let now = std::time::Instant::now();
+    let speed = if p["Motion"] == true {
+        p["Speed"].as_f64().unwrap_or(100.) as f32 / 100.
+    } else {
+        0.
+    };
+    let mut floating = None;
+    let mut animating = false;
+    let mut cards = Vec::new();
+    for (i, page) in pages.iter().enumerate() {
+        let ox = x0 + (i % cols) as f32 * pw * z;
+        let oy = y0 + (i / cols) as f32 * ph * z;
+        let dest = [ox, oy, z, ph];
+        let page_pose = motion.position(&format!("page:{i}"), dest, now, speed);
+        animating |= page_pose != dest;
+        c.tr = [page_pose[0], page_pose[1], page_pose[2]];
+        c.boxed([8., 8., pw - 16., page_pose[3] - 16.], 18., bg, 0x32ffffff);
+        c.text(
+            [26., 13., 150., 32.],
+            &format!("第 {} 页", i + 1),
+            15.,
+            fg,
+            true,
+            -1,
+        );
+        if !page.tiles.is_empty() {
+            c.text(
+                [pw - 146., 13., 120., 32.],
+                &format!("{} 个组件", page.tiles.len()),
+                12.,
+                fg,
+                false,
+                1,
+            );
+        }
+        c.hit([8., 8., pw - 16., page_pose[3] - 16.], format!("drop:{i}"));
+        if page.tiles.is_empty() {
+            if pages.len() > 1 {
+                button(
+                    c,
+                    [pw - 123., 15., 96., 28.],
+                    &format!("board:delete:{i}"),
+                    "删除空页",
+                    false,
+                );
+            }
+            c.boxed([27., 51., width, height - 8.], 12., 0x084691ce, 0x385bb7ff);
+            c.text(
+                [27., 51., width, height - 8.],
+                "拖动组件到这里",
+                14.,
+                if light { INK } else { MUTED },
+                false,
+                0,
+            );
+        }
+        for t in &page.tiles {
+            let wide = p["Grid"]["single"][index(p)] == true || style(p, t.id, "span") == 1;
+            let cell = if wide { width } else { 220. };
+            let x = 27. + t.x - (cell - t.w * t.z) / 2.;
+            let y = 51. + t.y;
+            let h = t.h * t.z;
+
+            let target = [ox + x * z, oy + y * z, cell * z, h * z];
+            cards.push((t, target));
+        }
+    }
+    c.tr = [0., 0., 1.];
+    for (t, target) in cards {
+        c.hit(target, format!("arrange:{}", t.id));
+        if let Some(m) = &motion.moving
+            && t.id == m.id
+        {
+            let b = [
+                c.mouse.0 - m.grip.0,
+                c.mouse.1 - m.grip.1,
+                m.size.0,
+                m.size.1,
+            ];
+            c.boxed(target, 10. * z, 0x2645adff, 0xbb84d7ff);
+            motion.poses.insert(
+                t.id.into(),
+                Tween {
+                    start: now,
+                    from: b,
+                    to: b,
+                },
+            );
+            floating = Some((t, b));
+            continue;
+        }
+        let b = motion.position(t.id, target, now, speed);
+        animating |= b != target;
+        board_card(c, d, t, b, z, false, inside(target, c.mouse));
+    }
+    if let Some((t, b)) = floating {
+        board_card(c, d, t, b, z, true, false);
+    }
+    c.transitioning = animating;
+}
+pub fn draw(mut canvas: Option<&mut Canvas>, d: &V, frame: usize, preview: bool) -> (f32, f32) {
+    let (width, pages) = layout(d);
+    let count = pages.len();
+    let index = (d["page"].as_u64().unwrap_or(0) as usize).min(count - 1);
+    let page = &pages[index];
+
+    if preview && !page.tiles.is_empty() {
+        let mut height = 0f32;
+        for t in page.tiles.iter().take_while(|t| t.row < 2) {
+            if let Some(c) = canvas.as_deref_mut() {
+                draw_tile(c, d, frame, true, t);
+            }
+            height = height.max(t.y + t.h * t.z);
+        }
+        return (width, height);
+    }
+    let dark = d["dark"] == true;
+    if let Some(c) = canvas.as_deref_mut() {
+        for t in &page.tiles {
+            draw_tile(c, d, frame, preview, t);
+        }
+    }
+    let height = if page.tiles.is_empty() {
+        36.
+    } else {
+        page.height
+    };
+    if page.tiles.is_empty() {
+        if let Some(c) = canvas.as_deref_mut() {
+            button(
+                c,
+                [0., 0., width, 36.],
+                "settings",
+                "暂无内容 · 打开设置",
+                false,
+            )
+        }
+    }
+
+    if count == 1 {
+        return (width, height);
+    }
+    if let Some(c) = canvas {
+        let mid = width / 2.;
+        let cy = height + FOOTER * 0.55;
+        let pitch = 18f32.min((width - 12.) / count as f32);
+        for n in 0..count {
+            let x = mid + (n as f32 - (count - 1) as f32 / 2.) * pitch;
+            let b = [x - pitch / 2., cy - 10., pitch, 20.];
+            let hot = !preview
+                && inside(
+                    [
+                        c.tr[0] + b[0] * c.tr[2],
+                        c.tr[1] + b[1] * c.tr[2],
+                        pitch * c.tr[2],
+                        20. * c.tr[2],
+                    ],
+                    c.mouse,
+                );
+            let w = if n == index {
+                11.
+            } else if hot {
+                6.
+            } else {
+                4.
+            };
+            let tint = if hot {
+                if dark { INK } else { ACC }
+            } else if n == index {
+                if dark { 0x9514283b } else { 0x96c3e5ff }
+            } else if dark {
+                0x4814283b
+            } else {
+                0x48ffffff
+            };
+            c.fill([x - w / 2., cy - 2., w, 4.], 2., tint);
+            if !preview {
+                c.hit(b, format!("page:go:{n}"));
+            }
+        }
+    }
+    (width, height + FOOTER)
+}

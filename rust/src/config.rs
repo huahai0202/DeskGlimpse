@@ -8,16 +8,114 @@ pub fn key() -> std::io::Result<RegKey> {
         .0)
 }
 pub fn binary(name: &str, b: Vec<u8>) -> std::io::Result<()> {
-    key()?.set_raw_value(
-        name,
-        &RegValue {
-            bytes: b,
-            vtype: REG_BINARY,
-        },
-    )
+    let value = RegValue {
+        bytes: b,
+        vtype: REG_BINARY,
+    };
+    key()?.set_raw_value(name, &value)?;
+    if SNAPSHOTS.contains(&name) {
+        let _ = mirror(name, &value.bytes);
+    }
+    Ok(())
+}
+
+const SNAPSHOTS: [&str; 3] = ["OptionsV4", "CalendarMemosV1", "CalendarRestOverridesV1"];
+fn backup_dir() -> std::io::Result<std::path::PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA").ok_or(std::io::ErrorKind::NotFound)?;
+    Ok(std::path::PathBuf::from(base).join(r"DeskGlimpse\Backups"))
+}
+fn usable(name: &str, b: &[u8]) -> bool {
+    let Ok(data) = serde_json::from_slice::<V>(b) else {
+        return false;
+    };
+    if name == "OptionsV4" {
+        if b.len() > 65536 || !crate::grid::valid(&data["Grid"]) || !crate::grid::active(&data) {
+            return false;
+        }
+        let mut p = defaults();
+        for (k, v) in p.as_object_mut().unwrap() {
+            if !data[k].is_null() {
+                *v = data[k].clone();
+            }
+        }
+        return valid(&p).is_ok();
+    }
+    data.as_object().is_some_and(|map| {
+        map.iter().all(|(date, v)| {
+            date.parse::<chrono::NaiveDate>().is_ok()
+                && match name {
+                    "CalendarMemosV1" => v.is_string(),
+                    "CalendarRestOverridesV1" => v.is_boolean(),
+                    _ => false,
+                }
+        })
+    })
+}
+fn mirror(name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    use std::fs;
+    use std::io::Write;
+    let dir = backup_dir()?;
+    fs::create_dir_all(&dir)?;
+    let current = dir.join(format!("{name}.json"));
+    let temp = dir.join(format!("{name}.tmp"));
+    if let Ok(old) = fs::read(&current) {
+        if old == bytes {
+            return Ok(());
+        }
+        if usable(name, &old) {
+            fs::copy(&current, dir.join(format!("{name}.previous.json")))?;
+        }
+    }
+    let mut file = fs::File::create(&temp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(temp, current)
+}
+fn recover_missing(k: &RegKey, dir: &std::path::Path) {
+    for name in SNAPSHOTS {
+        let original = match k.get_raw_value(name) {
+            Ok(v) => Some(v),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => continue,
+        };
+        if let Some(v) = &original {
+            if usable(name, &v.bytes) {
+                continue;
+            }
+            // Never replace an unfamiliar layout or a partially readable calendar.
+            if name != "OptionsV4"
+                || !serde_json::from_slice::<V>(&v.bytes)
+                    .is_ok_and(|v| v.is_object() && v.get("Grid").is_none())
+            {
+                continue;
+            }
+        }
+        for suffix in ["json", "previous.json"] {
+            let Ok(bytes) = std::fs::read(dir.join(format!("{name}.{suffix}"))) else {
+                continue;
+            };
+            if !usable(name, &bytes) {
+                continue;
+            }
+            if let Some(old) = &original
+                && k.set_raw_value("OptionsBeforeRecovery", old).is_err()
+            {
+                break;
+            }
+            let _ = k.set_raw_value(
+                name,
+                &RegValue {
+                    bytes,
+                    vtype: REG_BINARY,
+                },
+            );
+            break;
+        }
+    }
 }
 pub fn defaults() -> V {
-    json!({"City":"宣州","Font":"Segoe UI","Tone":"浅色","Lat":30.94658,"Lon":118.7495,"Motion":true,"Speed":100,"Transparency":18,"CalendarTransparency":18,"Radius":19,"Startup":false,"Lyrics":false,"TwoLines":false,"MusicDir":"","OnlineLyrics":false,"Order":"TDM","Clock":true,"Weather":true,"Audio":true,"Pad":true,"AudioName":"","PadName":"","Media":true,"Alerts":true,"Daily":true,"Reverse":false,"SwapDevices":false,"Scale":100,"Gap":36,"RowGap":16,"HeadSeconds":15,"PadSeconds":5,"WeatherMinutes":15,"Threshold":60,"Warnings":true,"PriorityPulse":true,"Cooling":true,"RainChart":true,"CoolingDegrees":5,"ApiHost":null,"ProtectedKey":null,"Screen":"","Anchor":"右上","OffsetX":0,"OffsetY":0,"LockPosition":false,"Snap":true,"Eco":false,"ShowMode":true})
+    json!({"Grid":crate::grid::defaults(),"City":"宣州","Font":"Segoe UI","Tone":"浅色","Theme":0,"Lat":30.94658,"Lon":118.7495,"Motion":true,"Speed":100,"Transparency":18,"CalendarTransparency":18,"Radius":19,"Startup":false,"Lyrics":false,"TwoLines":false,"MusicDir":"","OnlineLyrics":false,"AudioName":"","PadName":"","Alerts":true,"Daily":true,"Scale":100,"Gap":36,"RowGap":16,"HeadSeconds":15,"PadSeconds":5,"WeatherMinutes":15,"Threshold":60,"Warnings":true,"PriorityPulse":true,"Cooling":true,"RainChart":true,"CoolingDegrees":5,"ApiHost":null,"ProtectedKey":null,"Screen":"","Anchor":"右上","OffsetX":0,"OffsetY":0,"LockPosition":false,"Snap":true,"Eco":false,"ShowMode":true})
 }
 pub fn coords(p: &V) -> String {
     format!(
@@ -26,15 +124,15 @@ pub fn coords(p: &V) -> String {
         p["Lon"].as_f64().unwrap_or_default()
     )
 }
-pub const NON_MEDIA: [&str; 4] = ["Clock", "Weather", "Audio", "Pad"];
-pub fn player_only(p: &V) -> bool {
-    p["Media"] == true && NON_MEDIA.iter().all(|&k| p[k] != true)
-}
 pub fn valid(p: &V) -> Res<()> {
-    if p["Media"] != true && !NON_MEDIA.iter().any(|&k| p[k] == true) {
-        return Err("请至少显示一个桌面模块");
+    if !crate::grid::valid(&p["Grid"]) {
+        return Err("布局数据无效");
+    }
+    if !crate::grid::active(p) {
+        return Err("请至少显示一个组件");
     }
     for (k, lo, hi) in [
+        ("Theme", 0, crate::paint::THEMES.len() as i64 - 1),
         ("Scale", 70, 160),
         ("Speed", 50, 200),
         ("Radius", 0, 30),
@@ -61,12 +159,6 @@ pub fn valid(p: &V) -> Res<()> {
             .any(|k| !p[*k].as_i64().is_some_and(|n| (0..=200000).contains(&n)))
     {
         return Err("请检查屏幕位置");
-    }
-    if !matches!(
-        p["Order"].as_str(),
-        Some("TDM" | "TMD" | "DTM" | "DMT" | "MTD" | "MDT")
-    ) {
-        return Err("请检查模块顺序");
     }
     let font = p["Font"].as_str().unwrap_or("");
     if font.trim().is_empty() || font.chars().count() > 100 || font.contains(['/', '\\', ':', '#'])
@@ -241,6 +333,9 @@ pub fn load() -> V {
             }
         }
     }
+    if let (Ok(k), Ok(dir)) = (key(), backup_dir()) {
+        recover_missing(&k, &dir);
+    }
     let mut p = defaults();
     if let Some(v) = key()
         .ok()
@@ -257,6 +352,7 @@ pub fn load() -> V {
                 *val = v[k].clone()
             }
         }
+        crate::grid::load_layout(&mut p, &v);
         if v["CalendarTransparency"].is_null() {
             p["CalendarTransparency"] = p["Transparency"].clone();
         }
@@ -275,9 +371,7 @@ pub fn load() -> V {
             }
         }
     }
-    if p["Reverse"] == true && p["Order"] == "TDM" {
-        p["Order"] = json!("DTM");
-    }
+    crate::grid::unify(&mut p);
     if valid(&p).is_err() {
         p = defaults()
     }
@@ -320,6 +414,55 @@ pub fn commit(old: &V, new: &V) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recovery_uses_valid_backups_without_replacing_newer_edits() {
+        let tag = format!("DeskGlimpseRecoveryTest{}", std::process::id());
+        let dir = std::env::temp_dir().join(&tag);
+        std::fs::create_dir(&dir).unwrap();
+        let root = RegKey::predef(HKEY_CURRENT_USER);
+        let path = format!(r"Software\{tag}");
+        let (k, _) = root.create_subkey(&path).unwrap();
+        let backup = serde_json::to_vec(&defaults()).unwrap();
+        let put = |name: &str, bytes: &[u8]| {
+            k.set_raw_value(
+                name,
+                &RegValue {
+                    bytes: bytes.to_vec(),
+                    vtype: REG_BINARY,
+                },
+            )
+            .unwrap()
+        };
+        put("OptionsV4", br#"{"Clock":true}"#);
+        std::fs::write(dir.join("OptionsV4.json"), b"{").unwrap();
+        std::fs::write(dir.join("OptionsV4.previous.json"), &backup).unwrap();
+        std::fs::write(
+            dir.join("CalendarMemosV1.json"),
+            br#"{"2027-01-01":"note"}"#,
+        )
+        .unwrap();
+        recover_missing(&k, &dir);
+        assert_eq!(k.get_raw_value("OptionsV4").unwrap().bytes, backup);
+        assert!(k.get_raw_value("CalendarMemosV1").is_ok());
+        put("CalendarMemosV1", b"{}");
+        let mut newer = defaults();
+        newer["Theme"] = json!(2);
+        let newer = serde_json::to_vec(&newer).unwrap();
+        put("OptionsV4", &newer);
+        recover_missing(&k, &dir);
+        assert_eq!(k.get_raw_value("OptionsV4").unwrap().bytes, newer);
+        assert_eq!(k.get_raw_value("CalendarMemosV1").unwrap().bytes, b"{}");
+        drop(k);
+        root.delete_subkey(&path).unwrap();
+        for name in [
+            "OptionsV4.json",
+            "OptionsV4.previous.json",
+            "CalendarMemosV1.json",
+        ] {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
     #[test]
     fn protection() {
         let h = "demo.qweatherapi.com";

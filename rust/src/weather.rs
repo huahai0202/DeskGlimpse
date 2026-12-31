@@ -508,7 +508,7 @@ impl Weather {
             }
             if persist
                 && p["Alerts"] == true
-                && p["Weather"] == true
+                && crate::grid::has(p, "Weather")
                 && let Some((id, msg)) =
                     rain(get("hourly"), m, t, p["Threshold"].as_i64().unwrap_or(60))
                 && eligible(&self.notice, &id, t)

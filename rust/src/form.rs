@@ -139,7 +139,8 @@ impl Edit {
             if !region.0.is_null() && SetWindowRgn(host, Some(region), false) == 0 {
                 let _ = DeleteObject(region.into());
             }
-            let numeric = bounds(k).1 != 0;
+            let numeric =
+                bounds(k).1 != 0 || k.starts_with("part:focus:") || k.starts_with("part:sit:");
             let flags = if numeric {
                 ES_NUMBER | ES_CENTER
             } else if k == "key" {
@@ -193,10 +194,14 @@ impl Edit {
                 h,
                 0xc5,
                 Some(WPARAM(match k {
+                    "part:days:0" => 120,
+                    "part:days:1" => 12,
+                    k if k.starts_with("part:work:") => 8,
+                    k if k.starts_with("extra:") => 262,
                     "key" => 256,
                     "host" | "MusicDir" => 262,
                     "query" => 72,
-                    "memo" => 80,
+                    "memo" | "event_name" => 80,
                     "AudioName" | "PadName" => 20,
                     _ => 4,
                 })),
@@ -225,8 +230,21 @@ fn bounds(k: &str) -> (i64, i64, &'static str) {
         _ => (0, 0, ""),
     }
 }
+fn general_actions(c: &mut Canvas, x: f32, y: f32, restore: bool) {
+    button(c, [x, y, 100., 32.], "calendar", "切换月历", false);
+    if restore {
+        button(
+            c,
+            [x + 110., y, 155., 32.],
+            "restore_alerts",
+            "恢复已移除的预警",
+            false,
+        );
+    }
+}
 #[derive(Default)]
 pub struct Form {
+    pub tile: String,
     pub calendar: crate::calendar::Calendar,
     pub stats: String,
     pub tab: usize,
@@ -249,6 +267,8 @@ pub struct Form {
     pub popup: String,
     offset: usize,
     anchor: Box4,
+    pinned: bool,
+    pub locate_tile: bool,
 }
 impl Form {
     pub fn new(p: &V) -> Self {
@@ -266,6 +286,9 @@ impl Form {
     }
     pub fn input(&mut self, win: &Window, k: &str, b: Box4, family: &str) {
         let val = match k {
+            k if k.starts_with("part:") => crate::grid::part(&self.draft, &k[5..]).into(),
+            k if k.starts_with("extra:") => crate::grid::arg(&self.draft, &k[6..]).into(),
+            "event_name" => self.calendar.event_name.clone().unwrap_or_default(),
             "memo" => self.calendar.begin_memo(),
             "host" => self.host.clone(),
             "key" => self.key.clone(),
@@ -281,6 +304,11 @@ impl Form {
         let len = unsafe { GetWindowTextW(e.control, &mut buf) };
         let v = String::from_utf16_lossy(&buf[..len as usize]);
         match e.key.as_str() {
+            k if k.starts_with("part:") => crate::grid::set_part(&mut self.draft, &k[5..], &v),
+            k if k.starts_with("extra:") => {
+                self.draft["Grid"]["args"][&k[6..]] = json!(v.trim().trim_matches('"'))
+            }
+            "event_name" => self.calendar.event_name = Some(v.trim().into()),
             "memo" => self.calendar.save_memo(v.trim()),
             "host" => self.host = v,
             "MusicDir" => self.draft["MusicDir"] = json!(v.trim().trim_matches('"')),
@@ -401,16 +429,6 @@ impl Form {
                 .min(1.))
         .powi(3)
     }
-    pub fn reorder(&mut self, from: usize, to: usize) {
-        let mut order = s(&self.draft["Order"]).chars().collect::<Vec<_>>();
-        if from >= order.len() || to >= order.len() {
-            return;
-        }
-        let item = order.remove(from);
-        order.insert(to, item);
-        self.draft["Reverse"] = json!(order.iter().find(|&&k| k != 'M') == Some(&'D'));
-        self.draft["Order"] = json!(order.into_iter().collect::<String>());
-    }
     pub fn animating(&self) -> bool {
         self.transition.is_some()
     }
@@ -424,6 +442,34 @@ impl Form {
             self.transition = Some((std::time::Instant::now(), cmd.into(), self.tab))
         }
         match op {
+            "details"
+                if crate::grid::has(&self.draft, k)
+                    && crate::components::get(k)
+                        .and_then(|c| c.details())
+                        .is_some() =>
+            {
+                self.tile = k.into();
+                self.transition = None;
+                self.tab = if k == "Weather" { 2 } else { 1 };
+                self.pos = 0.;
+                return "";
+            }
+            "grid" => {
+                crate::grid::change(&mut self.draft, k, &mut self.tile);
+                if k.starts_with("add:") {
+                    self.locate_tile = true;
+                }
+                if !self.pinned && k.starts_with("add") {
+                    self.pos = 0.
+                }
+            }
+            "tile" => {
+                self.tile = s(&crate::grid::ids(&self.draft)[i]).into();
+                if !self.pinned {
+                    self.pos = 0.;
+                }
+                return "";
+            }
             "monitor" => {
                 let len = self.screens.len();
                 if len < 2 {
@@ -450,26 +496,21 @@ impl Form {
                 self.draft["OffsetY"] = json!(0);
             }
             "tab" => {
+                self.locate_tile = i == 4 && matches!(self.tab, 1 | 2);
                 self.tab = i;
                 self.pos = 0.;
                 return "";
             }
-            "player_only" => {
-                let all = crate::config::player_only(&self.draft);
-                for name in crate::config::NON_MEDIA {
-                    self.draft[name] = json!(all);
-                }
-                self.draft["Media"] = json!(true);
-            }
-            "toggle" if k == "Reverse" => {
-                let order = s(&self.draft["Order"])
-                    .replace('T', "X")
-                    .replace('D', "T")
-                    .replace('X', "D");
-                self.draft["Order"] = json!(order);
-                self.draft[k] = json!(self.draft[k] != true);
+            "clear_countdown" => self.draft["Grid"]["args"]["days"] = json!(""),
+            "solo" => {
+                let selected = self.selected().to_owned();
+                crate::grid::solo(&mut self.draft, &selected);
+                self.tile = selected;
+                self.locate_tile = true;
+                self.pos = 0.;
             }
             "toggle" => self.draft[k] = json!(self.draft[k] != true),
+            "theme" if i < THEMES.len() => self.draft["Theme"] = json!(i),
             "tone" => self.draft["Tone"] = json!(k),
             "dec" | "inc" => {
                 let (lo, hi, _) = bounds(k);
@@ -543,13 +584,20 @@ impl Form {
         c.text([x + 44., y + 2., w - 58., 42.], title, 14., ACC, true, -1);
         let end = x + w - 17.;
         for (i, &(key, label)) in items.iter().enumerate() {
-            let yy = y + 46. + i as f32 * 47.;
+            let pitch = if self.tab == 1 {
+                41.
+            } else if self.tab == 0 && items.len() == 3 {
+                62.
+            } else {
+                47.
+            };
+            let yy = y + 46. + i as f32 * pitch;
             let off = match key {
                 "PriorityPulse" => self.draft["Warnings"] != true,
                 "Threshold" => self.draft["Alerts"] != true,
                 "CoolingDegrees" => self.draft["Cooling"] != true,
                 _ => false,
-            } || self.tab == 2 && self.draft["Weather"] != true;
+            } || self.tab == 2 && !crate::grid::has(&self.draft, "Weather");
             let is_bool = self.draft[key].is_boolean();
             c.text(
                 [
@@ -557,7 +605,7 @@ impl Form {
                     yy,
                     w - if is_bool {
                         95.
-                    } else if key == "Font" || key == "Tone" {
+                    } else if matches!(key, "Font" | "Tone" | "Theme") {
                         212.
                     } else {
                         168.
@@ -572,6 +620,26 @@ impl Form {
             );
             let mark = c.hits.len();
             match key {
+                "Theme" => {
+                    let index = self.draft["Theme"].as_u64().unwrap_or(0) as usize;
+                    for (j, &(name, color, _)) in THEMES.iter().enumerate() {
+                        let cx = end - 165. + 30. * j as f32;
+                        let b = [cx - 14., yy + 2., 28., 30.];
+                        if index == j || inside(b, c.mouse) {
+                            c.swatch(
+                                [cx - 13., yy + 4., 26., 26.],
+                                13.,
+                                0,
+                                if index == j { WHITE } else { 0x70ffffff },
+                            );
+                        }
+                        c.swatch([cx - 10., yy + 7., 20., 20.], 10., color, 0);
+                        if index == j {
+                            c.icon([cx - 7., yy + 11., 14., 12.], '\u{e73e}', INK);
+                        }
+                        c.tip(b, format!("theme:{j}"), name);
+                    }
+                }
                 "Tone" => {
                     for (j, t) in ["自动", "浅色", "深色"].into_iter().enumerate() {
                         button(
@@ -582,6 +650,20 @@ impl Form {
                             self.draft[key] == t,
                         )
                     }
+                }
+                "AudioName" | "PadName" => {
+                    let name = s(&self.draft[key]).to_owned();
+                    let field_w = (w - 132.).min(242.);
+                    self.field(
+                        c,
+                        [end - field_w, yy, field_w, 34.],
+                        key,
+                        if name.is_empty() {
+                            "默认名称"
+                        } else {
+                            &name
+                        },
+                    );
                 }
                 "Font" => {
                     let b = [end - 183., yy, 183., 34.];
@@ -624,11 +706,11 @@ impl Form {
                     c.hit([x + 10., yy, w - 20., 34.], format!("toggle:{key}"))
                 }
                 _ => {
-                    let (lo, hi, u) = bounds(key);
+                    let (_, _, u) = bounds(key);
                     let b = [end - 132., yy, 66., 34.];
                     c.input_surface(b);
                     c.text(b, &format!("{} {u}", self.draft[key]), 13., WHITE, true, 0);
-                    c.tip(b, format!("edit:{key}"), format!("{lo} – {hi} {u}"));
+                    c.hit(b, format!("edit:{key}"));
                     button(
                         c,
                         [end - 63., yy, 30., 34.],
@@ -651,6 +733,16 @@ impl Form {
             }
         }
     }
+    fn selected(&self) -> &str {
+        if crate::grid::has(&self.draft, &self.tile) {
+            &self.tile
+        } else {
+            crate::grid::ids(&self.draft)
+                .first()
+                .map(s)
+                .unwrap_or_default()
+        }
+    }
     pub fn draw(&mut self, c: &mut Canvas, d: &V, frame: usize) {
         let w = c.w;
         let h = c.h;
@@ -666,39 +758,99 @@ impl Form {
         if self.progress() >= 1. {
             self.transition = None
         }
-        let mut pos = self.tab as f32;
+        // Detail pages belong to the component editor, including during transitions.
+        let slot = |tab| match tab {
+            0 => 0.,
+            5 => 2.,
+            3 => 3.,
+            _ => 1.,
+        };
+        let mut pos = slot(self.tab);
         if let Some((_, key, old)) = &self.transition
             && key.starts_with("tab:")
         {
-            pos = *old as f32 + (pos - *old as f32) * self.progress();
+            pos = slot(*old) + (pos - slot(*old)) * self.progress();
         }
-        c.fill([x + 97. * pos, 57., 90., 35.], 10., 0x26a8d9ff);
-        for (i, label) in ["外观", "模块", "天气", "通用"].iter().enumerate() {
-            let a = x + i as f32 * 97.;
-            let selected = i == self.tab;
-            let b = [a, 57., 90., 35.];
+        let step = ((width - 119.) / 4.).clamp(78., 100.);
+        c.boxed([x, 54., step * 4. + 6., 41.], 12., 0x37101b2b, 0x21ffffff);
+        c.fill([x + 3. + step * pos, 57., step, 35.], 9., 0x434894cd);
+        for (i, (tab, label, icon)) in [
+            (0, "外观", '\u{e790}'),
+            (4, "组件", '\u{e8a9}'),
+            (5, "布局", '\u{e7f4}'),
+            (3, "通用", '\u{e713}'),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let a = x + 3. + i as f32 * step;
+            let selected = i as f32 == slot(self.tab);
+            let b = [a, 57., step, 35.];
             let col = if selected { ACC } else { MUTED };
             if !selected && inside(b, c.mouse) {
-                c.fill(b, 10., if selected { 0x26a8d9ff } else { 0x14ffffff })
+                c.fill(b, 9., 0x14ffffff)
             }
-            c.icon(
-                [a + 12., 67., 20., 15.],
-                ['\u{e790}', '\u{eca5}', '\u{e753}', '\u{e713}'][i],
+            c.icon([a + step / 2. - 29., 67., 20., 15.], icon, col);
+            c.text(
+                [a + step / 2. - 3., 57., 36., 35.],
+                label,
+                14.,
                 col,
+                selected,
+                -1,
             );
-            c.text([a + 40., 57., 47., 35.], label, 14., col, true, -1);
-            c.hit(b, format!("tab:{i}"))
+            c.hit(b, format!("tab:{tab}"))
+        }
+        if matches!(self.tab, 1 | 2) {
+            button(
+                c,
+                [x + width - 106., 58., 106., 33.],
+                "tab:4",
+                "‹ 返回组件",
+                false,
+            );
+        } else if self.tab == 4 {
+            let count = crate::grid::ids(&self.draft).len();
+            if count > 1 || self.draft["Grid"]["previous"].is_array() {
+                button(
+                    c,
+                    [x + width - 106., 58., 106., 33.],
+                    "solo",
+                    if count == 1 {
+                        "恢复布局"
+                    } else {
+                        "仅显示此项"
+                    },
+                    false,
+                );
+            }
+        }
+        let restore = d["weather"]["hiddenAlerts"] == true;
+        let actions_width = if restore { 265. } else { 100. };
+        let inline_actions = self.tab == 3 && width >= step * 4. + 18. + actions_width;
+        if inline_actions {
+            general_actions(c, x + width - actions_width, 58., restore);
         }
         let top = 105.;
         let view = h - top - 68.;
         c.clip([0., top, w, view]);
         let mut y = top - self.pos;
-        if self.tab < 2 {
-            let (a, b, scale) = dimensions(d);
-            let preview_h = if self.tab == 1 { 146. } else { 180. };
-            let zoom = scale.min((width - 55.) / a).min((preview_h - 22.) / b);
+        if self.tab == 4 {
+            self.pinned = width >= 652. && view >= 405.;
+            if std::mem::take(&mut self.locate_tile) && self.pinned {
+                self.pos = crate::grid::scroll_to(&self.draft, &self.tile, view);
+                y = top - self.pos;
+            }
+            y = crate::grid::editor(c, &self.draft, &self.tile, x, y, width, [top, view]);
+        } else if self.tab == 0 {
+            let (a, b) = crate::grid::draw(None, d, frame, true);
+            let scale = self.draft["Scale"].as_f64().unwrap_or(100.) as f32 / 100.;
+            let split = width >= 662.;
+            let preview_w = width;
+            let preview_h: f32 = 168.;
+            let zoom = scale.min((preview_w - 32.) / a).min((preview_h - 26.) / b);
             c.boxed(
-                [x, y, width, preview_h],
+                [x, y, preview_w, preview_h],
                 15.,
                 if d["dark"] == true {
                     0xc5e1eaf3
@@ -708,7 +860,7 @@ impl Form {
                 LINE,
             );
             c.tr = [
-                (w - a * zoom) / 2.,
+                x + (preview_w - a * zoom) / 2.,
                 y + preview_h / 2. - b * zoom / 2.,
                 zoom,
             ];
@@ -732,161 +884,64 @@ impl Form {
                 1,
             );
             y += preview_h + 14.;
-            if self.tab == 1 {
-                c.text(
-                    [x + 2., y, width - 128., 28.],
-                    if width < 510. {
-                        "拖动调整模块顺序"
-                    } else {
-                        "拖动调整顺序   ·   时间和设备相邻时并排显示"
-                    },
-                    12.,
-                    MUTED,
-                    false,
-                    -1,
-                );
-                let solo = crate::config::player_only(&self.draft);
-                button(
-                    c,
-                    [x + width - 112., y, 112., 28.],
-                    "player_only",
-                    if solo {
-                        "显示全部模块"
-                    } else {
-                        "仅显示播放器"
-                    },
-                    false,
-                );
-                y += 7.;
-                let step = (width + 8.) / 3.;
-                for (i, k) in s(&self.draft["Order"]).chars().enumerate() {
-                    let b = [x + i as f32 * step, y + 28., step - 8., 36.];
-                    let hot = inside(b, c.mouse);
-                    c.boxed(
-                        b,
-                        10.,
-                        if hot { 0x36a8d9ff } else { 0x11ffffff },
-                        if hot { ACC } else { LINE },
-                    );
-                    c.text(
-                        b,
-                        match k {
-                            'T' => "⠿   时间与天气",
-                            'D' => "⠿   设备",
-                            _ => "⠿   音乐",
-                        },
-                        13.,
-                        if hot { ACC } else { WHITE },
-                        true,
-                        0,
-                    );
-                    c.hit(b, format!("order:{i}"));
-                }
-                y += 77.;
-                let stack = width < 540.;
-                let cell = if stack { width } else { (width - 14.) / 2. };
-                for (idx, (key, label)) in [("AudioName", "耳机名称"), ("PadName", "手柄名称")]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let xx = if stack {
-                        x
-                    } else {
-                        x + idx as f32 * (cell + 14.)
-                    };
-                    let yy = if stack { y + idx as f32 * 44. } else { y };
-                    c.text([xx + 4., yy, 73., 34.], label, 13., WHITE, false, -1);
-                    let value = s(&self.draft[key]).to_owned();
-                    self.field(
-                        c,
-                        [xx + 79., yy, cell - 79., 34.],
-                        key,
-                        if value.is_empty() {
-                            "默认名称（留空恢复）"
-                        } else {
-                            &value
-                        },
-                    );
-                }
-                y += if stack { 92. } else { 48. };
-            }
-            let split = w >= 735.;
             let cw = if split { (width - 14.) / 2. } else { width };
+            let card_h = 245.;
             let (a, b) = if split {
                 (x + cw + 14., y)
             } else {
-                (x, y + 260.)
+                (x, y + card_h + 14.)
             };
-            if self.tab == 0 {
-                self.card(
-                    c,
-                    [x, y, cw],
-                    "显示",
-                    '\u{e7f4}',
-                    &[
-                        ("Tone", "文字颜色"),
-                        ("Font", "字体"),
-                        ("Scale", "整体缩放"),
-                        ("Motion", "启用动画"),
-                    ],
-                    245.,
-                );
-                self.card(
-                    c,
-                    [a, b, cw],
-                    "布局",
-                    '\u{e8a9}',
-                    &[
-                        ("Reverse", "设备放在左侧"),
-                        ("SwapDevices", "手柄显示在耳机上方"),
-                        ("Gap", "左右间距"),
-                        ("RowGap", "上下间距"),
-                    ],
-                    245.,
-                );
-            } else {
-                self.card(
-                    c,
-                    [x, y, cw],
-                    "桌面内容",
-                    '\u{e80a}',
-                    &[
-                        ("Clock", "时间与日期 · 点击日期查看月历"),
-                        ("Weather", "天气与气温"),
-                        ("Audio", "蓝牙耳机"),
-                        ("Pad", "飞智黑武士 4"),
-                    ],
-                    245.,
-                );
-                self.card(
-                    c,
-                    [a, b, cw],
-                    "设备与媒体",
-                    '\u{e72c}',
-                    &[
-                        ("HeadSeconds", "蓝牙耳机刷新间隔"),
-                        ("PadSeconds", "手柄刷新间隔"),
-                        ("Media", "音乐播放器"),
-                    ],
-                    245.,
-                )
-            }
-            y = b + 259.;
-            if self.tab == 0 {
+            self.card(
+                c,
+                [x, y, cw],
+                "显示",
+                '\u{e7f4}',
+                &[
+                    ("Theme", "主题色"),
+                    ("Tone", "文字颜色"),
+                    ("Font", "字体"),
+                    ("Scale", "整体缩放"),
+                ],
+                card_h,
+            );
+            self.card(
+                c,
+                [a, b, cw],
+                "窗口",
+                '\u{e8a9}',
+                &[
+                    ("Radius", "窗口圆角"),
+                    ("Transparency", "设置透明度"),
+                    ("CalendarTransparency", "月历透明度"),
+                ],
+                card_h,
+            );
+            y = b + card_h;
+        } else if self.tab == 1 {
+            if self.tile == "Audio" {
                 self.card(
                     c,
                     [x, y, width],
-                    "窗口与动效",
-                    '\u{e790}',
-                    &[
-                        ("Transparency", "设置窗口透明度"),
-                        ("CalendarTransparency", "月历透明度"),
-                        ("Radius", "窗口圆角"),
-                        ("Speed", "动画速度"),
-                    ],
-                    241.,
+                    "蓝牙耳机",
+                    '\u{e7f6}',
+                    &[("AudioName", "显示名称"), ("HeadSeconds", "刷新间隔")],
+                    145.,
                 );
-                y += 241.;
+                y += 145.;
+            } else if self.tile == "Pad" {
+                self.card(
+                    c,
+                    [x, y, width],
+                    "手柄",
+                    '\u{e7fc}',
+                    &[
+                        ("PadName", "显示名称"),
+                        ("PadSeconds", "刷新间隔"),
+                        ("ShowMode", "显示手柄模式与连接方式"),
+                    ],
+                    186.,
+                );
+                y += 186.;
             } else {
                 self.card(
                     c,
@@ -898,19 +953,19 @@ impl Form {
                         ("TwoLines", "双行显示 · 当前句和下一句"),
                         ("OnlineLyrics", "允许向 LRCLIB 发送歌名和歌手查找歌词"),
                     ],
-                    194.,
+                    246.,
                 );
-                y += 201.;
-                c.text([x + 8., y, 105., 34.], "音乐文件夹", 13., WHITE, false, -1);
+                y += 169.;
+                c.text([x + 17., y, 92., 34.], "音乐文件夹", 13., WHITE, false, -1);
                 c.tip(
-                    [x + 8., y, 102., 34.],
+                    [x + 17., y, 92., 34.],
                     "",
                     "读取本层 FLAC 内嵌歌词，留空跳过",
                 );
                 let folder = s(&self.draft["MusicDir"]).to_owned();
                 self.field(
                     c,
-                    [x + 110., y, width - 118., 34.],
+                    [x + 110., y, width - 127., 34.],
                     "MusicDir",
                     if folder.is_empty() {
                         "粘贴 FLAC 所在目录，留空跳过"
@@ -930,24 +985,20 @@ impl Form {
                 } else {
                     "未匹配到内嵌同步歌词"
                 };
-                c.text([x + 8., y, width - 16., 26.], status, 12., MUTED, false, -1);
-                y += 27.;
+                c.text(
+                    [x + 17., y, width - 34., 26.],
+                    status,
+                    12.,
+                    MUTED,
+                    false,
+                    -1,
+                );
+                y += 36.;
             }
-        } else if self.tab == 3 {
+        } else if self.tab == 5 {
             let l = x + 17.;
             let r = w - l;
             let ww = r - l;
-            button(c, [x, y, 100., 32.], "calendar", "切换月历", false);
-            if d["weather"]["hiddenAlerts"] == true {
-                button(
-                    c,
-                    [x + 110., y, 155., 32.],
-                    "restore_alerts",
-                    "恢复已移除的预警",
-                    false,
-                );
-            }
-            y += 44.;
             self.card(c, [x, y, width], "显示器与位置", '\u{e7f4}', &[], 173.);
             button(c, [r - 88., y + 10., 88., 27.], "home", "恢复默认", false);
             let monitor = desktop::screen(&self.screens, &self.draft);
@@ -1000,22 +1051,64 @@ impl Form {
                 "拖动桌面组件可自由定位，也可拖到另一台显示器".into()
             };
             c.text([l, y + 132., ww, 31.], &note, 12., MUTED, false, -1);
-            y += 185.;
+            y += 187.;
+            let split = width >= 662.;
+            let cw = if split { (width - 14.) / 2. } else { width };
             self.card(
                 c,
-                [x, y, width],
-                "交互与性能",
-                '\u{e9d9}',
-                &[
-                    ("Startup", "登录后自动启动 · 普通权限"),
-                    ("LockPosition", "锁定桌面位置"),
-                    ("Snap", "靠近屏幕边缘时吸附"),
-                    ("Eco", "节能模式 · 动画限制为 5 FPS"),
-                    ("ShowMode", "显示手柄模式与连接方式"),
-                ],
-                288.,
+                [x, y, cw],
+                "位置行为",
+                '\u{e718}',
+                &[("LockPosition", "锁定桌面位置"), ("Snap", "靠近边缘时吸附")],
+                154.,
             );
-            y += 296.;
+            let (a, b) = if split {
+                (x + cw + 14., y)
+            } else {
+                (x, y + 168.)
+            };
+            self.card(
+                c,
+                [a, b, cw],
+                "组件间距",
+                '\u{e8a9}',
+                &[("Gap", "左右间距"), ("RowGap", "上下间距")],
+                154.,
+            );
+            y = b + 154.;
+        } else if self.tab == 3 {
+            let l = x + 17.;
+            let ww = width - 34.;
+            if !inline_actions {
+                general_actions(c, x, y, restore);
+                y += 44.;
+            }
+            let split = width >= 662.;
+            let cw = if split { (width - 14.) / 2. } else { width };
+            self.card(
+                c,
+                [x, y, cw],
+                "启动与节能",
+                '\u{e7e8}',
+                &[("Startup", "登录后自动启动"), ("Eco", "节能模式 · 5 FPS")],
+                154.,
+            );
+            let (a, b) = if split {
+                (x + cw + 14., y)
+            } else {
+                (x, y + 168.)
+            };
+            self.card(
+                c,
+                [a, b, cw],
+                "动画",
+                '\u{e768}',
+                &[("Motion", "启用动画"), ("Speed", "动画速度")],
+                154.,
+            );
+            y = b + 168.;
+            self.card(c, [x, y, width], "运行状态", '\u{e9d9}', &[], 100.);
+            y += 50.;
             c.text(
                 [l, y, ww, 30.],
                 if self.stats.is_empty() {
@@ -1028,33 +1121,17 @@ impl Form {
                 true,
                 -1,
             );
-            y += 32.;
-            let pad = &d["pad"];
-            let info = [s(&pad["mode"]), s(&pad["link"]), s(&pad["status"])]
-                .into_iter()
-                .filter(|a| !a.is_empty())
-                .collect::<Vec<_>>()
-                .join("  ·  ");
-            c.icon([l, y + 6., 18., 16.], '\u{e7fc}', ACC);
-            c.text(
-                [l + 28., y, ww - 28., 28.],
-                &format!("{}     {info}", device_name(&self.draft, pad, true)),
-                12.,
-                ACC,
-                false,
-                -1,
-            );
-            y += 28.;
+            y += 50.;
         } else {
             let columns = width >= 842.;
             let width = if columns { (width - 14.) / 2. } else { width };
             let l = x + 17.;
             let r = x + width - 17.;
             let ww = r - l;
-            if self.draft["Weather"] != true {
+            if !crate::grid::has(&self.draft, "Weather") {
                 c.text(
                     [l, y, ww, 30.],
-                    "天气模块已关闭，可在「模块」中开启",
+                    "天气组件已关闭，请在「组件」中添加",
                     13.,
                     ACC,
                     false,
@@ -1206,11 +1283,22 @@ impl Form {
         }
         c.pop();
         self.max = (y + self.pos - top - view + 6.).max(0.);
+        self.pos = self.pos.min(self.max);
         scroll(c, top, view, self.pos, self.max);
-        let footer = h.min(y + 92.);
+        let footer = h;
         c.fill([x, footer - 62., width, 1.], 0., LINE);
+        if self.tab == 4 {
+            button(
+                c,
+                [x, footer - 49., 112., 36.],
+                "board:open",
+                "展开整理",
+                false,
+            );
+        }
+        let offset = if self.tab == 4 { 122. } else { 0. };
         c.text(
-            [x, footer - 58., width - 196., 51.],
+            [x + offset, footer - 58., width - 196. - offset, 51.],
             &self.note,
             12.,
             ACC,
@@ -1276,6 +1364,18 @@ mod tests {
     use super::*;
     use crate::config;
     #[test]
+    fn theme_roundtrip() {
+        let p = config::defaults();
+        let mut f = Form::new(&p);
+        for i in 0..THEMES.len() {
+            f.action(&format!("theme:{i}"));
+            let draft = config::draft(&p, &f.msg(), false).unwrap();
+            assert_eq!(draft["Theme"], i);
+            assert_eq!(draft["Grid"], p["Grid"]);
+        }
+        assert_eq!(p["Theme"], 0);
+    }
+    #[test]
     fn independent_transparency() {
         let mut f = Form::new(&config::defaults());
         f.action("inc:CalendarTransparency");
@@ -1286,28 +1386,28 @@ mod tests {
         assert!(config::valid(&f.draft).is_err());
     }
     #[test]
-    fn solo_player_preset() {
-        let mut f = Form::new(&crate::config::defaults());
-        f.draft["Media"] = json!(false);
-        assert_eq!(f.action("player_only"), "preview");
-        assert!(crate::config::player_only(&f.draft));
-        assert!(crate::config::valid(&f.draft).is_ok());
-        f.action("toggle:Media");
-        assert!(crate::config::valid(&f.draft).is_err());
-        f.action("toggle:Media");
-        f.action("player_only");
-        assert!(crate::config::NON_MEDIA.iter().all(|&k| f.draft[k] == true));
-    }
-    #[test]
-    fn reorder_modules() {
-        let mut f = Form::new(&crate::config::defaults());
-        f.reorder(2, 1);
-        assert_eq!(f.draft["Order"], "TMD");
-        f.reorder(2, 0);
-        assert_eq!(f.draft["Order"], "DTM");
-        assert_eq!(f.draft["Reverse"], true);
-        f.action("toggle:Reverse");
-        assert_eq!(f.draft["Order"], "TDM");
+    fn every_component_can_be_shown_alone_and_restored() {
+        let mut f = Form::new(&config::defaults());
+        crate::grid::unify(&mut f.draft);
+        f.action("tab:4");
+        for id in crate::components::CATALOG.iter().map(|c| c.id) {
+            f.action(&format!("grid:add:{id}"));
+        }
+        let before = crate::grid::ids(&f.draft).to_vec();
+        for (i, id) in before.iter().enumerate() {
+            f.action(&format!("tile:{i}"));
+            f.action("solo");
+            assert_eq!(crate::grid::ids(&f.draft), std::slice::from_ref(id));
+            f.action("solo");
+            assert_eq!(crate::grid::ids(&f.draft), before);
+        }
+        for id in ["Weather", "Audio", "Pad", "Media"] {
+            f.action(&format!("details:{id}"));
+            assert_eq!(f.tile, id);
+            f.action("tab:4");
+            assert!(f.locate_tile);
+            assert_eq!(f.selected(), id);
+        }
     }
     #[test]
     fn local_draft() {
@@ -1319,8 +1419,9 @@ mod tests {
             f.action("inc:Scale");
         }
         assert_eq!(f.draft["Scale"], 160);
-        f.action("toggle:Pad");
-        assert_eq!(f.draft["Pad"], false);
+        crate::grid::unify(&mut f.draft);
+        f.action("grid:remove:Pad");
+        assert!(!crate::grid::has(&f.draft, "Pad"));
         f.action("tone:深色");
         assert_eq!(f.draft["Tone"], "深色");
     }

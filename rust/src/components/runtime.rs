@@ -1,0 +1,174 @@
+//! Connect registered sources to window state. Settings previews never commit worker configuration.
+use crate::{App, Msg, SETTINGS, V, components, grid, json, lyrics, media, now, sources, ui};
+use std::thread;
+impl App {
+    pub(crate) fn component_samples(&self) -> V {
+        let mut samples = self.samples.values.clone();
+        // The date picker previews changes before the saved worker configuration changes.
+        if grid::has(&self.p, "days") {
+            samples["days"] = sources::countdown_day(
+                grid::arg(&self.p, "days"),
+                chrono::Local::now().date_naive(),
+            );
+        }
+        samples
+    }
+    pub(crate) fn components_animated(&self) -> bool {
+        components::enabled(&self.p).any(|c| match c.source {
+            components::Source::Weather => true,
+            components::Source::Audio => self.audio["status"] == "充电中",
+            components::Source::Pad => self.pad["status"] == "充电中",
+            components::Source::Media => self.media["playing"] == true,
+            _ => false,
+        })
+    }
+    pub(crate) fn dispatch_component(&mut self, command: &str) {
+        let Some((id, key)) = command.split_once(':') else {
+            return;
+        };
+        let Some(component) = components::enabled(&self.p).find(|c| c.id == id) else {
+            return;
+        };
+        if component.source.worker() {
+            self.samples.dispatch(&self.p, command);
+            return;
+        }
+        if component.source == components::Source::Media {
+            let mut track = self.media.clone();
+            if let Some(map) = track.as_object_mut() {
+                map.remove("timeline");
+            }
+            if (self.media[key] == true
+                || key.starts_with("seek:") && self.media["timeline"]["seek"] == true)
+                && self.player.as_ref().is_some_and(|player| {
+                    player
+                        .send((self.generation, Some((key.into(), track))))
+                        .is_ok()
+                })
+            {
+                self.busy.insert("media");
+                self.due.insert("media", now() + 1);
+            }
+        }
+    }
+    pub(crate) fn update_components(&mut self) {
+        if self.views[SETTINGS].is_none() {
+            self.samples.sync(&self.p, &self.proxy)
+        }
+        self.samples.visibility(
+            self.visible
+                || self.views[SETTINGS]
+                    .as_ref()
+                    .is_some_and(|v| v.form.tab == 0),
+        );
+
+        // A draft can temporarily hide a tile. Release its state only after
+        // neither the draft nor the last saved layout references it.
+        for c in components::CATALOG {
+            if grid::has(&self.p, c.id) || grid::has(&self.saved, c.id) {
+                continue;
+            }
+            match c.source {
+                components::Source::Audio => {
+                    self.audio = V::Null;
+                    self.due.remove("audio");
+                }
+                components::Source::Pad => {
+                    self.pad = V::Null;
+                    self.pad_filter = Default::default();
+                    self.due.remove("pad");
+                }
+                components::Source::Weather if grid::has(&self.state["o"], c.id) => {
+                    self.w = Default::default();
+                    self.preview = Default::default();
+                }
+                components::Source::Media => {
+                    self.player = None;
+                    self.busy.remove("media");
+                    self.media = V::Null;
+                    self.cover = None;
+                    self.due.remove("media");
+                }
+                _ => {}
+            }
+        }
+        let online = self.saved["OnlineLyrics"] == true
+            && self.p["OnlineLyrics"] == true
+            && self.saved["Lyrics"] == true;
+        let duration =
+            media::progress(&self.media, chrono::Utc::now().timestamp_millis()).map(|(_, d)| d);
+        let request =
+            if self.p["Lyrics"] == true && duration.is_some() && self.media["title"].is_string() {
+                json!([
+                    self.media["title"],
+                    self.media["artist"],
+                    self.media["source"],
+                    self.media["album"],
+                    online,
+                    self.p["MusicDir"],
+                    duration.map(f64::round)
+                ])
+            } else {
+                V::Null
+            };
+        if request != self.lyric_track {
+            self.lyric_serial += 1;
+            self.lyric_track = request;
+            self.lyrics = Default::default();
+            self.lyric_source = "";
+            if !self.lyric_track.is_null() {
+                let serial = self.lyric_serial;
+                let proxy = self.proxy.clone();
+                let title = ui::s(&self.media["title"]).to_owned();
+                let artist = ui::s(&self.media["artist"]).to_owned();
+                let folder = ui::s(&self.p["MusicDir"]).to_owned();
+                thread::spawn(move || {
+                    let (lines, source) =
+                        lyrics::lookup(&title, &artist, duration.unwrap_or(0.), online, &folder);
+                    let _ = proxy.send_event(Msg::Lyrics(serial, lines, source));
+                });
+            }
+        }
+        let label = |v: &V| {
+            v["pct"]
+                .as_i64()
+                .map(|n| format!("{n}%"))
+                .unwrap_or_else(|| v["status"].as_str().unwrap_or("—").to_owned())
+        };
+        let window_title = if grid::ids(&self.p).len() == 1 && grid::has(&self.p, "Media") {
+            let title = ui::s(&self.media["title"]);
+            format!(
+                "DeskGlimpse · {}",
+                if title.is_empty() {
+                    "等待音乐播放"
+                } else {
+                    title
+                }
+            )
+        } else {
+            let mut title = String::from("DeskGlimpse");
+            for component in components::enabled(&self.p) {
+                let text = match component.source {
+                    components::Source::Audio => format!(
+                        "{} {}",
+                        components::device_name(&self.p, &self.audio, false),
+                        label(&self.audio)
+                    ),
+                    components::Source::Pad => format!(
+                        "{} {}",
+                        components::device_name(&self.p, &self.pad, true),
+                        label(&self.pad)
+                    ),
+                    _ => continue,
+                };
+                title.push_str(" · ");
+                title.push_str(&text);
+            }
+            title
+        };
+        if self.window_title != window_title {
+            self.desk().set_title(&window_title);
+            self.window_title = window_title;
+        }
+    }
+}

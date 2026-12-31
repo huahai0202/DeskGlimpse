@@ -3,15 +3,41 @@ use chinese_lunisolar_calendar::LunisolarDate;
 use chrono::{Datelike, Duration, Local, NaiveDate};
 
 // 国务院办公厅 2026、2027 年部分节假日安排。月份和日期按 MMDD 编码。
-fn schedule(d: NaiveDate) -> &'static str {
-    match (d.year(), d.month() * 100 + d.day()) {
-        (2026, 104 | 214 | 228 | 509 | 920 | 1010) | (2027, 131 | 214 | 508 | 926 | 1009) => "班",
+fn default_rest(d: NaiveDate) -> bool {
+    matches!((d.year(),d.month()*100+d.day()),
         (
             2026,
             101..=103 | 215..=223 | 404..=406 | 501..=505 | 619..=621 | 925..=927 | 1001..=1007,
         )
-        | (2027, 101..=103 | 205..=213 | 403..=405 | 501..=505 | 609 | 915 | 1001..=1007) => "休",
-        _ => "",
+        | (2027, 101..=103 | 205..=213 | 403..=405 | 501..=505 | 609 | 915 | 1001..=1007))
+}
+const REST_KEY: &str = "CalendarRestOverridesV1";
+#[derive(Default)]
+struct RestDays(BTreeMap<NaiveDate, bool>);
+impl RestDays {
+    fn is_rest(&self, d: NaiveDate) -> bool {
+        self.0.get(&d).copied().unwrap_or_else(|| default_rest(d))
+    }
+    fn toggle(&mut self, d: NaiveDate) {
+        if self.0.remove(&d).is_none() {
+            self.0.insert(d, !default_rest(d));
+        }
+    }
+    fn encode(&self) -> Vec<u8> {
+        let entries: BTreeMap<_, _> = self
+            .0
+            .iter()
+            .map(|(d, rest)| (d.to_string(), *rest))
+            .collect();
+        serde_json::to_vec(&entries).unwrap()
+    }
+    fn decode(bytes: &[u8]) -> Self {
+        let map = serde_json::from_slice::<BTreeMap<String, bool>>(bytes).unwrap_or_default();
+        Self(
+            map.into_iter()
+                .filter_map(|(s, v)| Some((s.parse().ok()?, v)))
+                .collect(),
+        )
     }
 }
 fn label(d: NaiveDate) -> (String, bool) {
@@ -83,7 +109,6 @@ struct Day {
     number: String,
     lunar: String,
     festival: bool,
-    mark: &'static str,
 }
 struct Month {
     id: i32,
@@ -107,7 +132,6 @@ impl Month {
                     number: date.day().to_string(),
                     lunar,
                     festival,
-                    mark: schedule(date),
                 }
             })
             .collect();
@@ -156,13 +180,19 @@ struct Slide {
     from: f64,
     shown: f64,
     start: Instant,
-    previous: NaiveDate,
 }
 #[derive(Default)]
 pub struct Calendar {
+    pub picking: bool,
+    pub event_name: Option<String>,
+    pub event_error: bool,
+    pub countdown: Option<(NaiveDate, String)>,
     months: Months,
     pub drawn_on: Option<NaiveDate>,
+    displayed: Option<i32>,
     selected: Option<NaiveDate>,
+    rest: RestDays,
+    rest_failed: bool,
     editing: Option<NaiveDate>,
     memos: BTreeMap<NaiveDate, String>,
     failed: bool,
@@ -170,8 +200,48 @@ pub struct Calendar {
     delta: f32,
     slide: Option<Slide>,
 }
+thread_local! {
+    // The desktop can show notes before the calendar window has ever been opened.
+    static RECENT: std::cell::RefCell<Option<(NaiveDate, crate::V)>> = const { std::cell::RefCell::new(None) };
+}
+pub fn recent() -> crate::V {
+    let today = Local::now().date_naive();
+    RECENT.with_borrow_mut(|cache| {
+        if let Some((day, rows)) = cache
+            && *day == today
+        {
+            return rows.clone();
+        }
+        let mut cal = Calendar::default();
+        cal.load_memos();
+        let rows = cal.upcoming(today);
+        *cache = Some((today, rows.clone()));
+        rows
+    })
+}
 impl Calendar {
-    pub fn load_memos(&mut self) {
+    fn upcoming(&self, today: NaiveDate) -> crate::V {
+        self.memos
+            .range(today..today + Duration::days(7))
+            .filter(|(_, text)| !text.trim().is_empty())
+            .map(|(day, text)| {
+                let label = match (*day - today).num_days() {
+                    0 => "今天".to_string(),
+                    1 => "明天".to_string(),
+                    _ => format!("{}/{}", day.month(), day.day()),
+                };
+                serde_json::json!({"date":day.to_string(),"label":label,"text":text})
+            })
+            .collect::<Vec<_>>()
+            .into()
+    }
+    pub fn load_local(&mut self) {
+        if let Ok(raw) = crate::config::key().and_then(|k| k.get_raw_value(REST_KEY)) {
+            self.rest = RestDays::decode(&raw.bytes);
+        }
+        self.load_memos();
+    }
+    fn load_memos(&mut self) {
         if let Ok(raw) = crate::config::key().and_then(|k| k.get_raw_value(MEMOS))
             && let Ok(items) = serde_json::from_slice::<BTreeMap<String, String>>(&raw.bytes)
         {
@@ -181,8 +251,25 @@ impl Calendar {
                 .collect();
         }
     }
+    pub fn chosen(&self) -> Option<(NaiveDate, String)> {
+        if self.year.is_some() {
+            return None;
+        }
+        let date = self.focused_day(Local::now().date_naive())?;
+        Some((date, self.memos.get(&date).cloned().unwrap_or_default()))
+    }
+    pub fn jump(&mut self, date: NaiveDate, picking: bool) {
+        self.event_name = None;
+        self.picking = picking;
+        let today = Local::now().date_naive();
+        self.select(date, today);
+        self.slide = None;
+    }
     pub fn begin_memo(&mut self) -> String {
-        let d = self.selected.unwrap_or_else(|| Local::now().date_naive());
+        let Some(d) = self.focused_day(Local::now().date_naive()) else {
+            self.editing = None;
+            return String::new();
+        };
         self.editing = Some(d);
         self.memos.get(&d).cloned().unwrap_or_default()
     }
@@ -195,6 +282,15 @@ impl Calendar {
         }
         let map: BTreeMap<_, _> = self.memos.iter().map(|(d, n)| (d.to_string(), n)).collect();
         self.failed = crate::config::binary(MEMOS, serde_json::to_vec(&map).unwrap()).is_err();
+        if !self.failed {
+            RECENT.set(None);
+        }
+    }
+    fn month_has_memo(&self, ix: i32) -> bool {
+        self.memos
+            .range(date(ix, 1)..date(ix + 1, 1))
+            .next()
+            .is_some()
     }
     fn adjacent(&self, d: NaiveDate, next: bool) -> Option<NaiveDate> {
         if next {
@@ -206,17 +302,37 @@ impl Calendar {
         }
         .map(|(day, _)| *day)
     }
+    fn visible_month(&self, today: NaiveDate) -> i32 {
+        self.displayed.unwrap_or_else(|| month_id(today))
+    }
+    fn focused_day(&self, today: NaiveDate) -> Option<NaiveDate> {
+        let d = self.selected.unwrap_or(today);
+        (month_id(d) == self.visible_month(today)).then_some(d)
+    }
+    fn neighbor_memo(&self, today: NaiveDate, next: bool) -> Option<NaiveDate> {
+        let current = self.visible_month(today);
+        let anchor = self.focused_day(today).unwrap_or_else(|| {
+            if next {
+                date(current, 1) - Duration::days(1)
+            } else {
+                date(current + 1, 1)
+            }
+        });
+        self.adjacent(anchor, next)
+    }
     fn select(&mut self, d: NaiveDate, today: NaiveDate) {
         if (month_id(d) - month_id(today)).abs() > 600 {
             return;
         }
-        let old = self.selected.unwrap_or(today);
-        self.slide = if self.year.is_none() && month_id(old) != month_id(d) {
-            let shown = self
-                .slide
-                .as_ref()
-                .map_or(month_id(old) as f64, |s| s.shown);
-            let end = month_id(d) as f64;
+        self.browse(month_id(d), today);
+        self.selected = (d != today).then_some(d);
+    }
+    fn browse(&mut self, ix: i32, today: NaiveDate) {
+        let old = self.visible_month(today);
+        self.rest_failed = false;
+        self.slide = if self.year.is_none() && old != ix {
+            let shown = self.slide.as_ref().map_or(old as f64, |s| s.shown);
+            let end = ix as f64;
             // Skip intermediate pages for large jumps, keeping the last page animated.
             let from = if (shown - end).abs() > 2. {
                 end + (shown - end).signum()
@@ -227,12 +343,11 @@ impl Calendar {
                 from,
                 shown: from,
                 start: Instant::now(),
-                previous: old,
             })
         } else {
             None
         };
-        self.selected = (d != today).then_some(d);
+        self.displayed = (ix != month_id(today)).then_some(ix);
         self.year = None;
     }
     fn step(&mut self, n: i32, today: NaiveDate) -> bool {
@@ -241,15 +356,18 @@ impl Calendar {
             self.year = Some(next);
             return next != y;
         }
-        let current = self.selected.unwrap_or(today);
-        let ix = (month_id(current) + n).clamp(month_id(today) - 600, month_id(today) + 600);
-        if ix == month_id(current) {
+        let current = self.visible_month(today);
+        let ix = (current + n).clamp(month_id(today) - 600, month_id(today) + 600);
+        if ix == current {
             return false;
         }
-        self.select(date(ix, current.day()), today);
+        self.browse(ix, today);
         true
     }
     pub fn wheel(&mut self, amount: f32) -> bool {
+        if self.event_name.is_some() {
+            return false;
+        }
         if amount * self.delta < 0. {
             self.delta = 0.;
         }
@@ -259,16 +377,42 @@ impl Calendar {
         steps != 0 && self.step(-steps.clamp(-12, 12), Local::now().date_naive())
     }
     pub fn action(&mut self, cmd: &str) {
+        if cmd == "event_edit" {
+            if let Some((d, memo)) = self.chosen() {
+                self.event_name = Some(
+                    self.countdown
+                        .as_ref()
+                        .filter(|(day, _)| *day == d)
+                        .map(|(_, name)| name.clone())
+                        .unwrap_or(memo),
+                );
+                self.event_error = false;
+            }
+            return;
+        }
+        self.event_name = None;
+        self.event_error = false;
         let today = Local::now().date_naive();
-        let current = self.selected.unwrap_or(today);
+        let current = self.visible_month(today);
         self.delta = 0.;
         match cmd {
             "back" | "forward" => {
                 self.step(if cmd == "back" { -1 } else { 1 }, today);
             }
             "memo_prev" | "memo_next" => {
-                if let Some(d) = self.adjacent(current, cmd == "memo_next") {
+                let next = cmd == "memo_next";
+                if let Some(d) = self.neighbor_memo(today, next) {
                     self.select(d, today);
+                }
+            }
+            "toggle_rest" if self.year.is_none() => {
+                if let Some(d) = self.focused_day(today) {
+                    self.slide = None;
+                    self.rest.toggle(d);
+                    self.rest_failed = crate::config::binary(REST_KEY, self.rest.encode()).is_err();
+                    if self.rest_failed {
+                        self.rest.toggle(d);
+                    }
                 }
             }
             "today" => self.select(today, today),
@@ -277,7 +421,7 @@ impl Calendar {
                 self.year = if self.year.is_some() {
                     None
                 } else {
-                    Some(current.year())
+                    Some(current / 12)
                 };
             }
             _ => {
@@ -289,12 +433,24 @@ impl Calendar {
                     && let Ok(ix) = s.parse::<i32>()
                     && (ix - month_id(today)).abs() <= 600
                 {
-                    self.select(date(ix, current.day()), today);
+                    self.browse(ix, today);
                 }
             }
         }
     }
 }
+const MEMO_GOLD: u32 = 0xffffc35e;
+
+fn memo_bar(c: &Canvas, [x, y, w, h]: Box4, selected: bool) {
+    let width = (w * 0.68).min(45.);
+    let left = x + (w - width) * 0.5;
+    let top = y + h - 6.;
+    if selected {
+        c.fill([left - 1., top - 1., width + 2., 5.5], 3., INK);
+    }
+    c.fill([left, top, width, 3.5], 2., MEMO_GOLD);
+}
+
 fn ease(t: f32) -> f32 {
     1. - (1. - t.clamp(0., 1.)).powi(3)
 }
@@ -311,11 +467,12 @@ pub fn draw(
         c.clear_pages();
     }
     state.drawn_on = Some(today);
-    let selected = state.selected.unwrap_or(today);
+    let end = state.visible_month(today);
+    let page = date(end, 1);
     let title = if let Some(year) = state.year {
         format!("{year} 年  ▴")
     } else {
-        selected.format("%Y 年 %-m 月  ▾").to_string()
+        page.format("%Y 年 %-m 月  ▾").to_string()
     };
     let w = c.w;
     let h = c.h;
@@ -367,7 +524,7 @@ pub fn draw(
                 height - 8.,
             ];
             let enabled = (ix - month_id(today)).abs() <= 600;
-            let on = ix == month_id(selected);
+            let on = ix == end;
             if enabled {
                 c.hit(b, format!("month:{ix}"));
             }
@@ -382,6 +539,9 @@ pub fn draw(
                     0x0effffff
                 },
             );
+            if enabled && state.month_has_memo(ix) {
+                memo_bar(c, b, on);
+            }
             c.text(
                 b,
                 &format!("{} 月", m + 1),
@@ -424,7 +584,6 @@ pub fn draw(
         );
     }
     let height = (h - 195.).max(1.);
-    let end = month_id(selected);
     if let Some(slide) = &mut state.slide {
         let t = slide.start.elapsed().as_secs_f32() * speed / 0.22;
         if motion && t < 1. {
@@ -436,7 +595,6 @@ pub fn draw(
     if let Some(slide) = &state.slide {
         c.transitioning = true;
         let pos = slide.shown;
-        let previous = slide.previous;
         let upper = pos.floor() as i32;
         let t = pos.fract() as f32;
         let (seam, top_y, bottom_y) = state.months.offsets(upper, t, height);
@@ -448,13 +606,7 @@ pub fn draw(
                 continue;
             }
             c.clip([10., 79. + y, w - 20., visible]);
-            let day = if id == end {
-                selected
-            } else if id == month_id(previous) {
-                previous
-            } else {
-                date(id, selected.day())
-            };
+            let day = date(id, 1);
             if c.slide_page(day, dy, |target| {
                 grid(target, state, today, day, height, 0., false)
             })
@@ -466,12 +618,159 @@ pub fn draw(
         }
     } else {
         c.clear_pages();
-        grid(c, state, today, selected, height, 0., true);
+        grid(c, state, today, page, height, 0., true);
     }
-    details(c, selected, today, h);
+    if state.picking {
+        c.fill([20., h - 110., w - 40., 1.], 0., LINE);
+        c.text(
+            [20., h - 104., w - 40., 26.],
+            "选择倒数日的目标日期",
+            14.,
+            WHITE,
+            true,
+            -1,
+        );
+        if let Some((selected, note)) = state.chosen() {
+            c.song_text(
+                [20., h - 76., w - 40., 22.],
+                if note.is_empty() {
+                    "点击日期后确认，滚轮翻月"
+                } else {
+                    &note
+                },
+                12.,
+                MUTED,
+                false,
+            );
+            crate::ui::button(
+                c,
+                [20., h - 46., w - 40., 32.],
+                "use_countdown",
+                &format!("选用  {}", selected.format("%Y 年 %-m 月 %-d 日")),
+                true,
+            );
+        } else {
+            c.text(
+                [20., h - 72., w - 40., 28.],
+                "请选择本月的日期",
+                12.,
+                MUTED,
+                false,
+                -1,
+            );
+        }
+        return;
+    }
+    if let Some(title) = &state.event_name
+        && let Some(date) = state.focused_day(today)
+    {
+        let active = state
+            .countdown
+            .as_ref()
+            .is_some_and(|(target, _)| *target == date);
+        let replacing = state.countdown.is_some() && !active;
+        c.fill([20., h - 110., w - 40., 1.], 0., LINE);
+        let label = if state.event_error {
+            "保存失败，请重试"
+        } else if replacing {
+            "替换当前倒数日"
+        } else if active {
+            "编辑倒数日"
+        } else {
+            "设置倒数日"
+        };
+        c.text(
+            [20., h - 105., w - 132., 36.],
+            &format!("{}   ·   {label}", date.format("%-m 月 %-d 日")),
+            13.,
+            WHITE,
+            true,
+            -1,
+        );
+        if active {
+            crate::ui::button(
+                c,
+                [w - 87., h - 101., 67., 27.],
+                "event_clear",
+                "移除",
+                false,
+            );
+        }
+        let b = [20., h - 57., w - 180., 34.];
+        c.input_surface(b);
+        c.song_text(
+            [29., h - 57., w - 198., 34.],
+            if title.is_empty() {
+                "倒数日名称"
+            } else {
+                title
+            },
+            12.,
+            if title.is_empty() { MUTED } else { WHITE },
+            false,
+        );
+        c.hit(b, "edit:event_name");
+        crate::ui::button(
+            c,
+            [w - 153., h - 57., 62., 34.],
+            "event_cancel",
+            "取消",
+            false,
+        );
+        crate::ui::button(c, [w - 84., h - 57., 64., 34.], "event_save", "保存", true);
+        return;
+    }
+    memo_navigation_buttons(c, state, today);
+    let Some(selected) = state.focused_day(today) else {
+        let rest_count = (0..31)
+            .map(|i| page + Duration::days(i))
+            .take_while(|d| d.month() == page.month())
+            .filter(|d| state.rest.is_rest(*d))
+            .count();
+        let notes = state.memos.range(page..date(end + 1, 1)).count();
+        c.fill([20., h - 110., w - 40., 1.], 0., LINE);
+        c.text(
+            [20., h - 102., w - 40., 32.],
+            &format!("本月标休 {rest_count} 天    ·    备忘 {notes} 条"),
+            14.,
+            WHITE,
+            true,
+            -1,
+        );
+        c.text(
+            [20., h - 46., w - 119., 32.],
+            "点选日期可设置休息或添加备忘",
+            12.,
+            MUTED,
+            false,
+            -1,
+        );
+        return;
+    };
+    let event = state
+        .countdown
+        .as_ref()
+        .filter(|(d, _)| *d == selected)
+        .map(|(_, title)| title.as_str());
+    details(c, selected, today, h, &state.rest, state.rest_failed, event);
     let b = [20., h - 46., w - 119., 32.];
-    c.input_surface(b);
     let note = state.memos.get(&selected);
+    if note.is_some() {
+        c.boxed(
+            b,
+            8.,
+            0xa632291f,
+            if inside(b, c.mouse) {
+                MEMO_GOLD
+            } else {
+                0x95ffc35e
+            },
+        );
+        c.fill([b[0] + 6., b[1] + 7., 3.5, b[3] - 14.], 2., MEMO_GOLD);
+    } else {
+        c.input_surface(b);
+    }
+    let inset = if note.is_some() { 16. } else { 10. };
     let label = if state.failed {
         "保存失败，点击重试".into()
     } else if let Some(n) = note {
@@ -484,7 +783,7 @@ pub fn draw(
         "+  添加当日备忘".to_owned()
     };
     c.text(
-        [b[0] + 10., b[1], b[2] - 20., b[3]],
+        [b[0] + inset, b[1], b[2] - inset - 9., b[3]],
         &label,
         12.,
         if state.failed {
@@ -497,15 +796,15 @@ pub fn draw(
         false,
         -1,
     );
-    c.tip(b, "edit:memo", "回车保存 · 清空删除 · Esc 取消");
-    for (i, cmd, glyph, hint) in [
-        (0., "memo_prev", "‹", "上一个有备忘的日期"),
-        (1., "memo_next", "›", "下一个有备忘的日期"),
-    ] {
+    c.hit(b, "edit:memo");
+}
+fn memo_navigation_buttons(c: &mut Canvas, state: &Calendar, today: NaiveDate) {
+    let (w, h) = (c.w, c.h);
+    for (i, cmd, glyph) in [(0., "memo_prev", "‹"), (1., "memo_next", "›")] {
         let b = [w - 90. + i * 37., h - 46., 32., 32.];
-        let live = state.adjacent(selected, i == 1.).is_some();
+        let live = state.neighbor_memo(today, i == 1.).is_some();
         if live {
-            c.tip(b, cmd, hint);
+            c.hit(b, cmd);
             c.fill(
                 b,
                 9.,
@@ -523,12 +822,12 @@ fn grid(
     c: &mut Canvas,
     state: &mut Calendar,
     today: NaiveDate,
-    selected: NaiveDate,
+    page: NaiveDate,
     height: f32,
     dy: f32,
     interactive: bool,
 ) {
-    let month = state.months.get(month_id(selected));
+    let month = state.months.get(month_id(page));
     let rh = height / (month.days.len() / 7) as f32;
     let cw = (c.w - 26.) / 7.;
     for (i, cell) in month.days.iter().enumerate() {
@@ -538,7 +837,7 @@ fn grid(
         if y + rh <= 79. || y >= 79. + height {
             continue;
         }
-        let active = d == selected;
+        let active = d == state.selected.unwrap_or(today) && d.month() == page.month();
         let b = [x + 2., y, cw - 4., rh - 2.];
         if interactive && (month_id(d) - month_id(today)).abs() <= 600 {
             c.hit(b, format!("day:{d}"));
@@ -549,31 +848,75 @@ fn grid(
         if d == today && !active {
             c.boxed(b, 12., 0, ACC)
         }
-        let other = d.month() != selected.month();
-        let mark = cell.mark;
+        let other = d.month() != page.month();
+        let rest = state.rest.is_rest(d);
         if active {
             c.fill([x + 2., y, cw - 4., rh - 2.], 12., ACC)
         }
-        if state.memos.contains_key(&d) {
-            c.fill(
-                [x + 6., y + 6., 5., 5.],
-                2.5,
-                if active { INK } else { 0xffffcc83 },
+        if state
+            .countdown
+            .as_ref()
+            .is_some_and(|(target, _)| *target == d)
+        {
+            c.boxed(
+                [x + 2., y, cw - 4., rh - 2.],
+                12.,
+                0,
+                if active { INK } else { 0xffffac8c },
             );
+            c.fill(
+                [x + cw - 10., y + rh * 0.53, 5., 5.],
+                2.5,
+                if active { INK } else { 0xffffac8c },
+            );
+        }
+        if state.memos.contains_key(&d) {
+            memo_bar(c, b, active);
         }
         let muted = 0x7094a6bc;
         let fg = if active {
             INK
         } else if other {
             muted
-        } else if mark == "休" || (i % 7 >= 5 && mark != "班") {
+        } else if i % 7 >= 5 {
             ACC
         } else {
             WHITE
         };
-        c.text([x, y + 1., cw, rh * 0.5], &cell.number, 15., fg, true, 0);
+        if !rest {
+            c.text([x, y + 1., cw, rh * 0.5], &cell.number, 15., fg, true, 0);
+        } else {
+            // Keep the holiday and its date together, leaving the lunar label and memo visible.
+            let tint = 0xff84d7ff;
+            let bar = [x + 4., y + 2., cw - 8., (rh * 0.44).min(22.)];
+            let bg = if active {
+                INK
+            } else if other {
+                (tint & 0xffffff) | 0xc0000000
+            } else {
+                tint
+            };
+            let color = if active { tint } else { INK };
+            c.fill(bar, bar[3] * 0.5, bg);
+            c.text(
+                [bar[0] + 2., bar[1], bar[2] * 0.55, bar[3]],
+                &cell.number,
+                14.,
+                color,
+                true,
+                0,
+            );
+            c.text(
+                [bar[0] + bar[2] * 0.56, bar[1], bar[2] * 0.38, bar[3]],
+                "休",
+                11.,
+                color,
+                true,
+                0,
+            );
+        }
         c.text(
-            [x, y + rh * 0.47, cw, rh * 0.44],
+            [x, y + rh * 0.46, cw, rh * 0.37],
             &cell.lunar,
             10.5,
             if active {
@@ -588,25 +931,17 @@ fn grid(
             false,
             0,
         );
-        if !other && !mark.is_empty() {
-            c.text(
-                [x + cw - 14., y + 1., 13., 14.],
-                mark,
-                9.,
-                if active {
-                    INK
-                } else if mark == "班" {
-                    0xffffba86
-                } else {
-                    ACC
-                },
-                true,
-                0,
-            )
-        }
     }
 }
-fn details(c: &mut Canvas, d: NaiveDate, today: NaiveDate, h: f32) {
+fn details(
+    c: &mut Canvas,
+    d: NaiveDate,
+    today: NaiveDate,
+    h: f32,
+    rest: &RestDays,
+    failed: bool,
+    event: Option<&str>,
+) {
     let w = c.w;
     let h = h - 44.;
     let days = (d - today).num_days();
@@ -619,14 +954,11 @@ fn details(c: &mut Canvas, d: NaiveDate, today: NaiveDate, h: f32) {
     };
     let weekday =
         ["一", "二", "三", "四", "五", "六", "日"][d.weekday().num_days_from_monday() as usize];
-    let title = format!(
-        "{}月{}日  星期{}   ·   第 {} 周",
-        d.month(),
-        d.day(),
-        weekday,
-        d.iso_week().week()
-    );
-    let mut parts = Vec::new();
+    let title = format!("{}月{}日  星期{}", d.month(), d.day(), weekday);
+    let mut parts = vec![when];
+    if let Some(title) = event {
+        parts.push(format!("倒数日 · {title}"));
+    }
     if let Ok(l) = LunisolarDate::from_date(d) {
         parts.push(format!("农历{:#}{}", l.to_lunar_month(), l.to_lunar_day()));
     }
@@ -634,25 +966,87 @@ fn details(c: &mut Canvas, d: NaiveDate, today: NaiveDate, h: f32) {
     if festival {
         parts.push(name)
     }
-    match schedule(d) {
-        "休" => parts.push("假期".into()),
-        "班" => parts.push("调休上班".into()),
-        _ if !matches!(d.year(), 2026 | 2027) => parts.push("未收录调休".into()),
-        _ => (),
+    let on = rest.is_rest(d);
+    if failed {
+        parts.push("保存失败，请重试".into());
+    } else if rest.0.contains_key(&d) {
+        parts.push(
+            if on {
+                "自定休息"
+            } else {
+                "已取消休息"
+            }
+            .into(),
+        );
     }
     c.fill([20., h - 66., w - 40., 1.], 0., LINE);
-    c.text([20., h - 61., w - 120., 26.], &title, 13., WHITE, true, -1);
+    c.text([20., h - 61., w - 220., 26.], &title, 13., WHITE, true, -1);
+    let button = [w - 206., h - 57., 90., 28.];
+    c.boxed(
+        button,
+        9.,
+        if inside(button, c.mouse) {
+            0x4884d7ff
+        } else {
+            0x1b84d7ff
+        },
+        0x8084d7ff,
+    );
     c.text(
-        [20., h - 36., w - 40., 24.],
-        &parts.join("  ·  "),
+        button,
+        if on { "取消休息" } else { "设为休息" },
         12.,
+        ACC,
+        true,
+        0,
+    );
+    c.hit(button, "toggle_rest");
+    c.song_text(
+        [20., h - 30., w - 40., 20.],
+        &parts.join("  ·  "),
+        11.5,
         MUTED,
         false,
-        -1,
     );
-    let b = [w - 106., h - 53., 86., 30.];
-    c.fill(b, 10., 0x20a8d9ff);
-    c.text(b, &when, 12., ACC, true, 0);
+    let b = [w - 106., h - 57., 86., 28.];
+    c.boxed(
+        b,
+        9.,
+        if inside(b, c.mouse) {
+            0x4884d7ff
+        } else {
+            0x1b84d7ff
+        },
+        0x8084d7ff,
+    );
+    c.text(
+        b,
+        if event.is_some() {
+            "编辑倒数日"
+        } else {
+            "设倒数日"
+        },
+        12.,
+        ACC,
+        true,
+        0,
+    );
+    c.hit(b, "event_edit");
+}
+#[test]
+fn memo_marker_across_years() {
+    let mut cal = Calendar::default();
+    let jan = 2027 * 12;
+    let d = date(jan, 1);
+    assert!(default_rest(d));
+    cal.memos.insert(d, "备忘".into());
+    assert!(!cal.month_has_memo(jan - 1));
+    assert!(cal.month_has_memo(jan));
+    cal.memos.remove(&d);
+    assert!(!cal.month_has_memo(jan));
+    cal.memos.insert(date(jan, 31), "月底".into());
+    assert!(cal.month_has_memo(jan));
+    assert!(!cal.month_has_memo(jan + 1));
 }
 #[test]
 fn shared_week_only_appears_once() {
@@ -696,11 +1090,36 @@ fn scroll_units() {
         let mut state = Calendar::default();
         let today = Local::now().date_naive();
         assert!(state.wheel(detents(-lines, setting)));
-        assert_eq!(month_id(state.selected.unwrap()), month_id(today) + 1);
+        assert_eq!(state.visible_month(today), month_id(today) + 1);
         state.action("picker");
         assert!(state.wheel(detents(lines, setting)));
-        assert_eq!(state.year, Some(state.selected.unwrap().year() - 1));
+        assert_eq!(state.year, Some(state.visible_month(today) / 12 - 1));
     }
+}
+#[test]
+fn desktop_memos_roll_over() {
+    let mut cal = Calendar::default();
+    let d = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+    for offset in -1..=7 {
+        cal.memos
+            .insert(d + Duration::days(offset), offset.to_string());
+    }
+    let rows = cal.upcoming(d);
+    assert_eq!(rows.as_array().unwrap().len(), 7);
+    assert_eq!(rows[0]["label"], "今天");
+    assert_eq!(rows[1]["label"], "明天");
+    assert_eq!(rows[1]["date"], "2027-01-01");
+    assert_eq!(rows[6]["text"], "6");
+    cal.memos.retain(|day, _| *day >= d + Duration::days(6));
+    assert_eq!(cal.upcoming(d).as_array().unwrap().len(), 1);
+    assert_eq!(
+        cal.upcoming(d + Duration::days(1))
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(cal.upcoming(d + Duration::days(8)), serde_json::json!([]));
 }
 #[test]
 fn memo_navigation() {
@@ -720,7 +1139,7 @@ fn navigation() {
     let today = Local::now().date_naive();
     assert!(!s.wheel(0.5));
     assert!(s.wheel(0.5));
-    assert_eq!(month_id(s.selected.unwrap()), month_id(today) - 1);
+    assert_eq!(s.visible_month(today), month_id(today) - 1);
     assert!(s.slide.is_some());
     assert!(!s.wheel(0.5));
     assert!(s.wheel(-1.));
@@ -729,7 +1148,7 @@ fn navigation() {
     assert_eq!(s.year, Some(today.year() + 1));
     s.action(&format!("month:{}", month_id(today) + 12));
     assert!(s.year.is_none());
-    assert_eq!(month_id(s.selected.unwrap()), month_id(today) + 12);
+    assert_eq!(s.visible_month(today), month_id(today) + 12);
     s.action("today");
     assert!(s.selected.is_none());
     s.step(600, today);
@@ -740,11 +1159,68 @@ fn navigation() {
     assert_eq!(ease(1.), 1.);
 }
 #[test]
+fn date_stays_in_its_month() {
+    let mut cal = Calendar::default();
+    let today = date(2026 * 12, 2);
+    let picked = date(2026 * 12, 31);
+    cal.select(picked, today);
+    cal.step(1, today);
+    assert_eq!(cal.focused_day(today), None);
+    assert_eq!(cal.selected, Some(picked));
+    cal.step(-1, today);
+    assert_eq!(cal.focused_day(today), Some(picked));
+    cal.browse(2027 * 12, today);
+    assert_eq!(cal.focused_day(today), None);
+}
+#[test]
+fn override_rest_days() {
+    let holiday = date(2027 * 12, 1);
+    let other = date(2027 * 12, 31);
+    let mut days = RestDays::default();
+    days.toggle(holiday);
+    days.toggle(other);
+    let mut saved = RestDays::decode(&days.encode());
+    assert!(!saved.is_rest(holiday));
+    assert!(saved.is_rest(other));
+    saved.toggle(holiday);
+    saved.toggle(other);
+    assert!(saved.0.is_empty());
+    assert!(saved.is_rest(holiday));
+    assert!(!saved.is_rest(other));
+}
+#[test]
+fn picker_preserves_memo_and_date() {
+    let mut c = Calendar::default();
+    let target = Local::now().date_naive() + Duration::days(65);
+    c.memos.insert(target, "旅行".into());
+    c.jump(target, true);
+    assert_eq!(c.chosen(), Some((target, "旅行".into())));
+    c.action("forward");
+    assert!(c.chosen().is_none());
+    c.jump(target, false);
+    assert_eq!(c.begin_memo(), "旅行");
+    assert!(!c.picking);
+}
+#[test]
 fn new_year() {
     let d = NaiveDate::from_ymd_opt(2027, 2, 6).unwrap();
     assert_eq!(label(d).0, "春节");
     assert_eq!(label(d - Duration::days(1)).0, "除夕");
-    assert_eq!(schedule(d), "休");
-    assert_eq!(schedule(d + Duration::days(8)), "班");
-    assert_eq!(schedule(NaiveDate::from_ymd_opt(2028, 2, 6).unwrap()), "");
+    assert!(default_rest(d));
+    assert!(!default_rest(d + Duration::days(8)));
+    assert!(!default_rest(NaiveDate::from_ymd_opt(2028, 2, 6).unwrap()));
+}
+
+pub fn next_rest(today: NaiveDate) -> Option<(NaiveDate, String)> {
+    let rest = crate::config::key()
+        .and_then(|k| k.get_raw_value(REST_KEY))
+        .map(|v| RestDays::decode(&v.bytes))
+        .unwrap_or_default();
+    (0..=730)
+        .map(|n| today + Duration::days(n))
+        .find(|d| rest.is_rest(*d))
+        .map(|d| {
+            let (t, holiday) = label(d);
+            (d, if holiday { t } else { "标休日".into() })
+        })
 }
