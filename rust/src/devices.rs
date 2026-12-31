@@ -538,7 +538,7 @@ fn xbox() -> Option<V> {
         if slots.len() != 1 {
             return None;
         }
-        let reading = vendor();
+        let reading = crate::battery_cache::read().or_else(vendor);
         let (pct, charge) = system_power().unwrap_or_default();
         if let Some((v, power)) = reading {
             return Some(online(Some(v), None, power, charge));
@@ -556,24 +556,7 @@ fn xbox() -> Option<V> {
 }
 pub fn pad() -> V {
     init();
-    let ids = list("USB");
-    let mut count = [0; 2];
-    let mut matched = [false; 2];
-    for (i, prefix) in [r"USB\VID_04B4&PID_2412\", r"USB\VID_045E&PID_028E\"]
-        .into_iter()
-        .enumerate()
-    {
-        for id in ids.iter().filter(|s| s.starts_with(prefix)) {
-            count[i] += 1;
-            if let Some(b) = prop(id, 0x540b947e8b4045bca8a26a0b894cbda2, 4, 18) {
-                matched[i] |= vader(&string(
-                    &b.chunks_exact(2)
-                        .map(|v| u16::from_le_bytes([v[0], v[1]]))
-                        .collect::<Vec<_>>(),
-                ))
-            }
-        }
-    }
+    let (matched, count) = controllers();
     match matched {
         [false, false] => return json!({"status":"未连接"}),
         [true, false] if count[0] == 1 => {
@@ -644,5 +627,36 @@ mod tests {
         assert!(decode_hid(&b[..32]).is_none());
         assert_eq!(bars(91, 3), 75);
         assert_eq!(bars(85, 3), 60)
+    }
+}
+
+fn controllers() -> ([bool; 2], [usize; 2]) {
+    let ids = list("USB");
+    let mut count = [0; 2];
+    let mut matched = [false; 2];
+    for (i, prefix) in [r"USB\VID_04B4&PID_2412\", r"USB\VID_045E&PID_028E\"]
+        .into_iter()
+        .enumerate()
+    {
+        for id in ids.iter().filter(|s| s.starts_with(prefix)) {
+            count[i] += 1;
+            if let Some(b) = prop(id, 0x540b947e8b4045bca8a26a0b894cbda2, 4, 18) {
+                matched[i] |= vader(&string(
+                    &b.chunks_exact(2)
+                        .map(|v| u16::from_le_bytes([v[0], v[1]]))
+                        .collect::<Vec<_>>(),
+                ))
+            }
+        }
+    }
+    (matched, count)
+}
+#[allow(dead_code)]
+pub fn query_receiver() -> Option<(i32, bool)> {
+    let (matched, count) = controllers();
+    if matched == [false, true] && count[1] == 1 {
+        vendor()
+    } else {
+        None
     }
 }

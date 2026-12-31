@@ -257,6 +257,7 @@ dependencies = [
  "windows",
  "windows-collections",
  "windows-numerics",
+ "windows-sys 0.59.0",
  "winreg",
 ]
 

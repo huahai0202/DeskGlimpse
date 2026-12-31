@@ -8,6 +8,16 @@
 
 设置沿用当前用户注册表 `HKCU\Software\DeskGlimpse` 的 OptionsV4 格式。天气 Host 和密钥通过用户 DPAPI 保护，换电脑需重新配置。保存设置会影响使用同一注册表的旧版。如需回退，退出 Rust 版后启动原来的 EXE。程序不会替换启动项，也不会安装手柄驱动。
 
+## 可选的白灯电量服务
+
+主程序按普通用户权限启动。白灯模式下，独立 Windows 服务 `DeskGlimpseBattery` 使用 LocalSystem 权限访问已安装的飞智过滤驱动，启动类型为自动。它每约 3 秒查询一次匹配的手柄，只向 HKLM 的易失性注册表项 `SYSTEM\CurrentControlSet\Services\DeskGlimpseBattery\Live` 写入时间戳、估算百分比和接电标志。同机用户可读这些值。服务不接收客户端命令，不接触天气凭据。停止服务后清除读数，主程序也会忽略超过 9 秒的旧数据，继续尝试原有读取方式。
+
+从可信构建中将 DeskGlimpse.exe 和 DeskGlimpseBattery.exe 放在 BatteryService.ps1 旁。退出正在运行的组件，在管理员 PowerShell 中运行一次 `.\BatteryService.ps1 Install`。安装目录为 `%ProgramFiles%\DeskGlimpseNative`。安装脚本会执行一次服务重启检查，结果见安装目录中的 Install.log。以后使用普通权限启动该目录下的 DeskGlimpse.exe。
+
+如果已有指向旧版 Program Files 安装路径的 DeskGlimpse 交互式登录任务，可在安装时追加 `-MigrateLogonTask`。脚本将任务备份为 PreviousTask.xml，保留原有触发器并将任务改为普通权限启动新版。默认安装只设置服务自启。
+
+在管理员 PowerShell 中运行 `.\BatteryService.ps1 Remove` 可停止并删除服务，若有任务备份则恢复原任务。文件和备份保留在安装目录中。安装及移除均不变更驱动或系统 UAC 策略。
+
 ## 开发
 
 安装 Rust stable 的 x86_64-pc-windows-msvc 工具链、MSVC 和 Windows SDK 后，在包含 Cargo.toml 的目录中运行以下命令。

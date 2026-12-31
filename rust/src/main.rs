@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod battery_cache;
 mod config;
 mod desktop;
 mod devices;

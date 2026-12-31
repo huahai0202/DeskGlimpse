@@ -1,12 +1,12 @@
-> **[原生 Rust 版 · 源码与构建说明](rust/README.md)**
-> Windows 11 x64，使用 Win32、Direct2D 和 DirectWrite。支持透明预警详情和 20 帧天气动画。进入 `rust` 目录执行 `cargo build --locked --release` 即可构建。下方下载按钮仍对应已发布的 v3.5.6。
+> **[下载原生 Rust 版 v4.0.0（含独立电量服务）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.0.0/DeskGlimpse-Service-x64.zip)** · [安装和构建说明](rust/README.md)
+> Windows 11 x64，使用 Win32、Direct2D 和 DirectWrite。可单独运行主程序。黑武士 4 白灯模式可选装独立服务，让普通权限的主程序读取电量。下方为旧版 v3.5.6 的说明和下载入口。
 
 <p align="center">
   <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v3.5.6 · Windows 11 透明桌面组件，显示时间、天气、蓝牙耳机和飞智手柄电量">
 </p>
 
 <p align="center">
-  <a href="https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse.exe"><img src="docs/download.svg" width="220" alt="下载 DeskGlimpse.exe"></a>
+  <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v3.5.6/DeskGlimpse.exe"><img src="docs/download.svg" width="220" alt="下载 DeskGlimpse.exe"></a>
 </p>
 
 <p align="center">
@@ -33,7 +33,7 @@
 
 ## 快速上手
 
-1. [下载 DeskGlimpse.exe](https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse.exe)，放到固定目录，双击运行。按 <kbd>Win</kbd> + <kbd>D</kbd> 查看桌面。
+1. [下载 DeskGlimpse.exe](https://github.com/huahai0202/DeskGlimpse/releases/download/v3.5.6/DeskGlimpse.exe)，放到固定目录，双击运行。按 <kbd>Win</kbd> + <kbd>D</kbd> 查看桌面。
 2. 右键组件，打开 **设置 → 模块**。时间、天气、蓝牙耳机和飞智黑武士 4 可以分别开关。
 3. 在 **外观** 中调整颜色、字体、缩放、设备顺序和间距。设置窗口和桌面组件会同步预览。点击 **保存** 或按 <kbd>Ctrl</kbd> + <kbd>S</kbd> 应用设置，按 <kbd>Esc</kbd> 撤销预览。
 
