@@ -3,6 +3,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse-Setup-x64.msi"><img src="docs/setup.svg" width="220" alt="下载中文安装版 MSI"></a>
   <a href="https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse.exe"><img src="docs/download.svg" width="220" alt="下载单文件版 EXE"></a>
 </p>
 
@@ -12,7 +13,7 @@
 
 **DeskGlimpse** 是一款适用于 Windows 11 的透明桌面工具。你可以把时间、天气和设备电量放在第一页，把番茄钟和系统性能放在第二页，也可以只留一个音乐播放器。滚动鼠标滚轮即可翻页。
 
-**[下载 DeskGlimpse v4.3.0（Windows x64）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.3.0/DeskGlimpse.exe)** · [更新说明与 SHA-256 校验值](https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.3.0)
+**[下载安装版（含可选电量服务）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.3.0/DeskGlimpse-Setup-x64.msi)** · [下载免安装版](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.3.0/DeskGlimpse.exe) · [更新说明与 SHA-256 校验值](https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.3.0)
 
 双击单个 EXE 即可运行。界面由 Rust、Win32、Direct2D 和 DirectWrite 实现，无需 WebView2 或 .NET。主程序使用普通权限，可选的手柄电量服务也集成在同一文件中。
 
@@ -56,7 +57,11 @@
 
 ## 一个程序，两种运行方式
 
-双击 `DeskGlimpse.exe` 以普通权限显示桌面组件。时钟、天气、音乐、耳机和手柄 DInput 模式都可直接使用。
+**安装版**　退出旧版桌面程序，双击 `DeskGlimpse-Setup-x64.msi`。中文向导支持选择目录，默认安装到当前用户的 `%LOCALAPPDATA%\Programs\DeskGlimpse`，创建桌面和开始菜单快捷方式。若旧版启用了登录启动，请在新版「通用」页重新保存启动设置。
+
+**可选电量服务**　已有服务的电脑无需重复安装。首次使用黑武士 4 白灯电量直读时，先确认飞智过滤驱动已安装，再从开始菜单打开「DeskGlimpse 电量服务安装（可选）」并授权。主程序和通过 MSI 安装的服务可在 Windows「已安装的应用」中分别卸载。卸载主程序前请关闭登录启动，卸载会保留个人设置。
+
+**免安装版**　双击 `DeskGlimpse.exe` 以普通权限显示桌面组件。时钟、天气、音乐、耳机和手柄 DInput 模式都可直接使用。
 
 黑武士 4 的 XInput 电量直读需要[飞智过滤驱动](tools/README.md)。已配置电量服务时，Windows 在开机时用 `--battery-service` 参数启动同一个 EXE。任务管理器中会看到两个同名进程，只有后台服务使用系统权限。详见[电量服务说明](rust/README.md#可选的白灯电量服务)。
 
@@ -143,5 +148,7 @@ cargo build --locked --release
 ```
 
 构建只生成一个 `DeskGlimpse.exe`，位于 Cargo 目标目录的 `release` 子目录。服务使用同一文件的 `--battery-service` 入口。详见 [Rust 模块说明](rust/README.md#开发)。
+
+生成中文安装包请参阅 [MSI 构建说明](installer/README.md)。
 
 手柄通信参考 [Wireless-Device-Battery-Monitor-CN 的 Vader 4 协议说明](https://github.com/fuyue521/Wireless-Device-Battery-Monitor-CN/blob/main/docs/flydigi_vader4.md)。图标外观参考 [vivo TWS 4](https://shop.vivo.com.cn/product/10009469) 和 [黑武士 4 Pro 黑旗联名款](https://furper.com/products/flydigi-vader-4-pro-wireless-gaming-controller)。

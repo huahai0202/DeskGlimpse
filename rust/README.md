@@ -50,6 +50,8 @@
 
 ## 可选的白灯电量服务
 
+使用 [MSI 安装版](https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse-Setup-x64.msi) 时，可从开始菜单打开「DeskGlimpse 电量服务安装（可选）」。已有服务无需重复安装。通过 MSI 安装的服务可在 Windows 已安装的应用中卸载。下文手动注册与移除命令仅适用于免安装版。
+
 主程序按普通用户权限启动。白灯模式下，内置的 Windows 服务 `DeskGlimpseBattery` 使用 LocalSystem 权限访问已安装的飞智过滤驱动，启动类型为自动。它每约 3 秒查询一次匹配的手柄，只向 HKLM 的易失性注册表项 `SYSTEM\CurrentControlSet\Services\DeskGlimpseBattery\Live` 写入时间戳、估算百分比和接电标志。同机用户可读这些值。服务不接收客户端命令，不接触天气凭据。停止服务后清除读数，主程序也会忽略超过 9 秒的旧数据，继续尝试原有读取方式。
 
 桌面和服务共用一个 `DeskGlimpse.exe`。桌面以普通权限登录运行，服务由 Windows 使用 `--battery-service` 参数启动，两个进程隔离运行。直接双击 EXE 只启动桌面。仅使用时间、天气、耳机或手柄蓝灯模式时无需安装服务。
