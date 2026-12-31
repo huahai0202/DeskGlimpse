@@ -14,6 +14,14 @@
 
 **v4.2.0** 使用 Rust、Win32、Direct2D 和 DirectWrite，无需 WebView2 或 .NET。下载后双击 `DeskGlimpse.exe` 即可使用。黑武士 4 的电量服务已集成在同一个文件里。
 
+## 中文视频介绍
+
+[![观看 DeskGlimpse 中文介绍，时长 1 分 07 秒](docs/preview-zh-CN.jpg)](https://raw.githubusercontent.com/huahai0202/DeskGlimpse/main/docs/DeskGlimpse-zh-CN.mp4)
+
+[观看或下载视频（1080p，中文旁白与字幕）](https://raw.githubusercontent.com/huahai0202/DeskGlimpse/main/docs/DeskGlimpse-zh-CN.mp4)
+
+视频使用演示数据，展示了桌面电量、月历备忘、音乐控制和组件整理。自由分页、番茄钟、网络延迟等功能来自开发版，尚未包含在 v4.2.0 下载包中。
+
 ## 新版亮点
 
 - **透明月历**　点击日期打开月历，滚动一格切换一个月。点击年月快速跳转，选中日期查看农历、节日、周数和距今天数。休、班标记覆盖 2026 年和 2027 年。
