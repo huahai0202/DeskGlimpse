@@ -3,6 +3,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Media;
 
 internal sealed partial class Settings {
     readonly TextBox apiHost = new TextBox { MaxLength=262, Height=32 };
@@ -36,7 +37,7 @@ internal sealed partial class Settings {
         apiHost.Text = savedHost ?? "";
         apiHost.ToolTip = "控制台 → 设置 → API Host";
         apiKey.ToolTip = "控制台 → 项目管理 → 添加凭据 → API KEY";
-        apiKey.BorderBrush = Ink("#E3E2DE");
+        apiKey.BorderBrush = Ink("#35FFFFFF");
         apiKey.BorderThickness = new Thickness(0);
         foreach (var field in new Control[]{apiHost,apiKey}) {
             var caption = Txt(field == apiHost ? "API Host" : "API Key");
@@ -45,12 +46,16 @@ internal sealed partial class Settings {
             AutomationProperties.SetName(field,caption.Text);
             line.Children.Add(caption);
             if (field == apiKey) {
-                var box=new Border{CornerRadius=new CornerRadius(8),BorderBrush=Ink("#E3E2DE"),
+                var box=new Border{CornerRadius=new CornerRadius(8),BorderBrush=Ink("#35FFFFFF"),
                     BorderThickness=new Thickness(1),Child=apiKey,Height=32};
+                apiKey.Foreground=Brushes.White;
+                apiKey.CaretBrush=Brushes.White;
+                apiKey.Background=Brushes.Transparent;
+                box.Background=Ink("#30000000");
                 apiKey.Height=28;
                 apiKey.Margin=new Thickness(4,0,4,0);
                 apiKey.GotKeyboardFocus+=delegate{box.BorderBrush=Ink(Primary);};
-                apiKey.LostKeyboardFocus+=delegate{box.BorderBrush=Ink("#E3E2DE");};
+                apiKey.LostKeyboardFocus+=delegate{box.BorderBrush=Ink("#35FFFFFF");};
                 line.Children.Add(box);
             } else line.Children.Add(field);
             group.Children.Add(line);
@@ -93,11 +98,11 @@ internal sealed partial class Settings {
                 status.Text="连接成功    "+draft.City+" · "+sample.Description+"  "+sample.Degrees+"°C    "+
                     sample.Observed.ToOffset(TimeSpan.FromHours(8)).ToString("HH:mm")+" 实况";
                 if(!String.IsNullOrEmpty(sample.Attribution))status.Text+="\n"+sample.Attribution;
-                status.Foreground=Ink("#B34816");
+                status.Foreground=Ink("#B4DAFF");
             } catch(Exception ex) {
                 if(edit!=credentialsVersion || finished)return;
                 status.Text=ex is ArgumentException || ex is WeatherError ? ex.Message : "未能取得实况，请检查网络或稍后重试。";
-                status.Foreground=Ink("#B43333");
+                status.Foreground=Ink("#FFB5AC");
             } finally {verify.Content="测试连接";verify.IsEnabled=true;}
         };
         // Never transmit incomplete credentials during a live layout preview.

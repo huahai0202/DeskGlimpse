@@ -7,7 +7,7 @@ internal sealed partial class Settings {
       <Setter.Value>
         <ControlTemplate TargetType='TabControl'>
           <DockPanel>
-            <Border DockPanel.Dock='Top' Padding='24,0,24,0' Background='White' BorderThickness='0,0,0,1' BorderBrush='#E9E8E4'>
+            <Border DockPanel.Dock='Top' Padding='24,0,24,0' Background='Transparent' BorderThickness='0,0,0,1' BorderBrush='#25FFFFFF'>
               <StackPanel Orientation='Horizontal' IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Cycle'/>
             </Border>
             <ContentPresenter x:Name='PART_SelectedContentHost' ContentSource='SelectedContent'/>
@@ -17,7 +17,7 @@ internal sealed partial class Settings {
     </Setter>
   </Style>
   <Style TargetType='TabItem'>
-    <Setter Property='Foreground' Value='#767571'/>
+    <Setter Property='Foreground' Value='#C3CDDA'/>
     <Setter Property='Template'>
       <Setter.Value>
         <ControlTemplate TargetType='TabItem'>
@@ -27,11 +27,11 @@ internal sealed partial class Settings {
 
           </Grid>
           <ControlTemplate.Triggers>
-            <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='hover' Property='Background' Value='#D5D3CF'/></Trigger>
+            <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='hover' Property='Background' Value='#70FFFFFF'/></Trigger>
             <Trigger Property='IsSelected' Value='True'>
-              <Setter Property='Foreground' Value='#201F1D'/>
+              <Setter Property='Foreground' Value='#FFFFFF'/>
               <Setter Property='FontWeight' Value='SemiBold'/>
-              <Setter TargetName='hover' Property='Background' Value='#F46A2E'/>
+              <Setter TargetName='hover' Property='Background' Value='#A8D9FF'/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -39,7 +39,7 @@ internal sealed partial class Settings {
     </Setter>
   </Style>
   <Style TargetType='RadioButton'>
-    <Setter Property='Foreground' Value='#65635F'/>
+    <Setter Property='Foreground' Value='#DDE7F2'/>
     <Setter Property='Cursor' Value='Hand'/>
     <Setter Property='Template'>
       <Setter.Value>
@@ -48,10 +48,10 @@ internal sealed partial class Settings {
             <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/>
           </Border>
           <ControlTemplate.Triggers>
-            <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='tile' Property='Background' Value='#E8E6E1'/></Trigger>
+            <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='tile' Property='Background' Value='#18FFFFFF'/></Trigger>
             <Trigger Property='IsChecked' Value='True'>
-              <Setter TargetName='tile' Property='Background' Value='White'/>
-              <Setter Property='Foreground' Value='#262523'/>
+              <Setter TargetName='tile' Property='Background' Value='#E7F2FC'/>
+              <Setter Property='Foreground' Value='#13293C'/>
               <Setter Property='FontWeight' Value='SemiBold'/>
               <Setter TargetName='tile' Property='Effect'>
                 <Setter.Value><DropShadowEffect BlurRadius='4' ShadowDepth='1' Color='#25221F' Opacity='.16'/></Setter.Value>
@@ -63,9 +63,9 @@ internal sealed partial class Settings {
     </Setter>
   </Style>
   <Style TargetType='Button'>
-    <Setter Property='Foreground' Value='#22211F'/>
-    <Setter Property='Background' Value='White'/>
-    <Setter Property='BorderBrush' Value='#E3E2DE'/>
+    <Setter Property='Foreground' Value='#F7FAFF'/>
+    <Setter Property='Background' Value='#14FFFFFF'/>
+    <Setter Property='BorderBrush' Value='#35FFFFFF'/>
     <Setter Property='BorderThickness' Value='1'/>
     <Setter Property='Padding' Value='12,4'/>
     <Setter Property='Cursor' Value='Hand'/>
@@ -78,8 +78,8 @@ internal sealed partial class Settings {
             <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center' Margin='{TemplateBinding Padding}' RecognizesAccessKey='True'/>
           </Grid>
           <ControlTemplate.Triggers>
-            <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='shade' Property='Background' Value='#0C000000'/></Trigger>
-            <Trigger Property='IsPressed' Value='True'><Setter TargetName='shade' Property='Background' Value='#19000000'/></Trigger>
+            <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='shade' Property='Background' Value='#16FFFFFF'/></Trigger>
+            <Trigger Property='IsPressed' Value='True'><Setter TargetName='shade' Property='Background' Value='#21000000'/></Trigger>
             <Trigger Property='IsEnabled' Value='False'><Setter Property='Opacity' Value='.48'/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -94,15 +94,15 @@ internal sealed partial class Settings {
           <Grid Background='Transparent' MinHeight='39'>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width='46'/></Grid.ColumnDefinitions>
             <ContentPresenter VerticalAlignment='Center'/>
-            <Border Grid.Column='1' x:Name='track' Width='40' Height='22' Background='#C8C7C3' CornerRadius='11' HorizontalAlignment='Right'>
+            <Border Grid.Column='1' x:Name='track' Width='40' Height='22' Background='#45FFFFFF' CornerRadius='11' HorizontalAlignment='Right'>
               <Ellipse x:Name='thumb' Width='16' Height='16' Fill='White' HorizontalAlignment='Left' Margin='3'/>
             </Border>
           </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property='IsChecked' Value='True'>
-              <Setter TargetName='track' Property='Background' Value='#272625'/>
-              <Setter TargetName='track' Property='BorderBrush' Value='#272625'/>
-              <Setter TargetName='thumb' Property='Fill' Value='White'/>
+              <Setter TargetName='track' Property='Background' Value='#A8D9FF'/>
+              <Setter TargetName='track' Property='BorderBrush' Value='#A8D9FF'/>
+              <Setter TargetName='thumb' Property='Fill' Value='#16334B'/>
               <Setter TargetName='thumb' Property='HorizontalAlignment' Value='Right'/>
             </Trigger>
             <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='track' Property='Opacity' Value='.8'/></Trigger>
@@ -113,8 +113,10 @@ internal sealed partial class Settings {
     </Setter>
   </Style>
   <Style TargetType='TextBox'>
-    <Setter Property='BorderBrush' Value='#E3E2DE'/>
-    <Setter Property='Background' Value='#FFFFFF'/>
+    <Setter Property='CaretBrush' Value='White'/>
+    <Setter Property='Foreground' Value='#F7FAFF'/>
+    <Setter Property='BorderBrush' Value='#35FFFFFF'/>
+    <Setter Property='Background' Value='#30000000'/>
     <Setter Property='BorderThickness' Value='1'/>
     <Setter Property='Padding' Value='8,4'/>
     <Setter Property='MinHeight' Value='32'/>
@@ -126,7 +128,7 @@ internal sealed partial class Settings {
             <ScrollViewer x:Name='PART_ContentHost'/>
           </Border>
           <ControlTemplate.Triggers>
-            <Trigger Property='IsKeyboardFocusWithin' Value='True'><Setter TargetName='box' Property='BorderBrush' Value='#272625'/></Trigger>
+            <Trigger Property='IsKeyboardFocusWithin' Value='True'><Setter TargetName='box' Property='BorderBrush' Value='#A8D9FF'/></Trigger>
             <Trigger Property='IsEnabled' Value='False'><Setter Property='Opacity' Value='.48'/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -134,6 +136,7 @@ internal sealed partial class Settings {
     </Setter>
   </Style>
   <Style TargetType='ComboBox'>
+    <Setter Property='Foreground' Value='#F7FAFF'/>
     <Setter Property='MaxDropDownHeight' Value='240'/>
     <Setter Property='MinHeight' Value='32'/>
     <Setter Property='ScrollViewer.HorizontalScrollBarVisibility' Value='Disabled'/>
@@ -144,19 +147,19 @@ internal sealed partial class Settings {
             <ToggleButton Focusable='False' ClickMode='Press' Cursor='Hand' IsChecked='{Binding IsDropDownOpen,RelativeSource={RelativeSource TemplatedParent},Mode=TwoWay}'>
               <ToggleButton.Template>
                 <ControlTemplate TargetType='ToggleButton'>
-                  <Border x:Name='box' BorderBrush='#E3E2DE' BorderThickness='1' Background='#FFFFFF' CornerRadius='8'>
-                    <Path Data='M0,0 L4,4 L8,0' Stroke='#65635F' StrokeThickness='1.4' HorizontalAlignment='Right' VerticalAlignment='Center' Margin='9'/>
+                  <Border x:Name='box' BorderBrush='#35FFFFFF' BorderThickness='1' Background='#30000000' CornerRadius='8'>
+                    <Path Data='M0,0 L4,4 L8,0' Stroke='#DDE7F2' StrokeThickness='1.4' HorizontalAlignment='Right' VerticalAlignment='Center' Margin='9'/>
                   </Border>
                   <ControlTemplate.Triggers>
-                    <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='box' Property='BorderBrush' Value='#EB8247'/></Trigger>
-                    <Trigger Property='IsChecked' Value='True'><Setter TargetName='box' Property='BorderBrush' Value='#272625'/></Trigger>
+                    <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='box' Property='BorderBrush' Value='#8DBFE4'/></Trigger>
+                    <Trigger Property='IsChecked' Value='True'><Setter TargetName='box' Property='BorderBrush' Value='#A8D9FF'/></Trigger>
                   </ControlTemplate.Triggers>
                 </ControlTemplate>
               </ToggleButton.Template>
             </ToggleButton>
             <ContentPresenter Margin='10,3,29,3' ClipToBounds='True' VerticalAlignment='Center' IsHitTestVisible='False' Content='{TemplateBinding SelectionBoxItem}' ContentTemplate='{TemplateBinding SelectionBoxItemTemplate}'/>
             <Popup x:Name='PART_Popup' Placement='Bottom' AllowsTransparency='True' IsOpen='{TemplateBinding IsDropDownOpen}' Focusable='False'>
-              <Border Margin='0,3' Background='White' CornerRadius='8' BorderBrush='#E3E2DE' BorderThickness='1' Padding='4' MinWidth='{Binding ActualWidth,RelativeSource={RelativeSource TemplatedParent}}' MaxHeight='{TemplateBinding MaxDropDownHeight}'>
+              <Border Margin='0,3' Background='#FB212B38' CornerRadius='8' BorderBrush='#35FFFFFF' BorderThickness='1' Padding='4' MinWidth='{Binding ActualWidth,RelativeSource={RelativeSource TemplatedParent}}' MaxHeight='{TemplateBinding MaxDropDownHeight}'>
                 <ScrollViewer VerticalScrollBarVisibility='Auto' CanContentScroll='True'><ItemsPresenter KeyboardNavigation.DirectionalNavigation='Contained'/></ScrollViewer>
               </Border>
             </Popup>
@@ -166,6 +169,7 @@ internal sealed partial class Settings {
     </Setter>
   </Style>
   <Style TargetType='ComboBoxItem'>
+    <Setter Property='Foreground' Value='#F7FAFF'/>
     <Setter Property='Template'>
       <Setter.Value>
         <ControlTemplate TargetType='ComboBoxItem'>
@@ -173,10 +177,10 @@ internal sealed partial class Settings {
             <ContentPresenter/>
           </Border>
           <ControlTemplate.Triggers>
-            <Trigger Property='IsHighlighted' Value='True'><Setter TargetName='item' Property='Background' Value='#F6F5F2'/></Trigger>
+            <Trigger Property='IsHighlighted' Value='True'><Setter TargetName='item' Property='Background' Value='#20FFFFFF'/></Trigger>
             <Trigger Property='IsSelected' Value='True'>
-              <Setter TargetName='item' Property='Background' Value='#FFECE0'/>
-              <Setter Property='Foreground' Value='#A34315'/>
+              <Setter TargetName='item' Property='Background' Value='#304961'/>
+              <Setter Property='Foreground' Value='#EAF6FF'/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -195,7 +199,7 @@ internal sealed partial class Settings {
                 <Thumb.Template>
                   <ControlTemplate TargetType='Thumb'>
                     <Border Background='Transparent'>
-                      <Border Margin='4,0,5,0' CornerRadius='2' Background='#D0CDC6'/>
+                      <Border Margin='4,0,5,0' CornerRadius='2' Background='#60FFFFFF'/>
                     </Border>
                   </ControlTemplate>
                 </Thumb.Template>

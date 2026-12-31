@@ -36,9 +36,9 @@ internal sealed partial class Settings : Window {
     }
     readonly List<Action> edits=new List<Action>();
     readonly TabControl tabs=new TabControl{TabStripPlacement=Dock.Top};
-    readonly TextBlock error=Txt("",12,"#B43333");
+    readonly TextBlock error=Txt("",12,"#FFB5AC");
     StackPanel pane,group;
-    const string Primary="#272625",Muted="#706F6B",InkColor="#22211F";
+    const string Primary="#A8D9FF",Muted="#D0D9E4",InkColor="#F7FAFF";
     static Brush Ink(string c){var b=new SolidColorBrush((Color)ColorConverter.ConvertFromString(c));b.Freeze();return b;}
     static TextBlock Txt(string t,double size=13,string color=InkColor,bool bold=false){
         return new TextBlock{Text=t,FontSize=size,FontWeight=bold?FontWeights.SemiBold:FontWeights.Normal,Foreground=Ink(color),
@@ -46,7 +46,7 @@ internal sealed partial class Settings : Window {
     }
     static Button ButtonFor(string title,bool primary=false){
         var b=new Button{Content=title,MinHeight=32};
-        if(primary){b.Background=Ink(Primary);b.BorderBrush=Ink(Primary);b.Foreground=Brushes.White;}
+        if(primary){b.Background=Ink(Primary);b.BorderBrush=Ink(Primary);b.Foreground=Ink("#10283C");b.FontWeight=FontWeights.SemiBold;}
         return b;
     }
     static StackPanel Inline(){return new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};}
@@ -87,13 +87,13 @@ internal sealed partial class Settings : Window {
         var heading=Inline();
         heading.HorizontalAlignment=HorizontalAlignment.Left;
         heading.Margin=new Thickness(0,0,0,10);
-        var icon=Glyph(glyph,15,"#C95019");
+        var icon=Glyph(glyph,15,"#B6DDFF");
         icon.Margin=new Thickness(0,0,9,0);
         heading.Children.Add(icon);
         heading.Children.Add(Txt(name,15,InkColor,true));
         group.Children.Add(heading);
-        var card=new Border{Child=group,CornerRadius=new CornerRadius(15),Background=Brushes.White,
-            BorderThickness=new Thickness(1),BorderBrush=Ink("#E9E8E4"),Padding=new Thickness(17,16,17,12)};
+        var card=new Border{Child=group,CornerRadius=new CornerRadius(15),Background=Ink("#0CFFFFFF"),
+            BorderThickness=new Thickness(1),BorderBrush=Ink("#25FFFFFF"),Padding=new Thickness(17,16,17,12)};
         if(columns==null){
             if(pane.Children.Count>1)card.Margin=new Thickness(0,12,0,0);
             pane.Children.Add(card);
@@ -167,12 +167,13 @@ internal sealed partial class Settings : Window {
         };
         var suffix=Txt(unit,12,Muted);suffix.Width=30;suffix.Margin=new Thickness(3,0,2,0);
         line.Children.Add(input);line.Children.Add(suffix);
-        line.Children.Add(new Border{Width=1,Height=16,Background=Ink("#E3E2DE")});
+        line.Children.Add(new Border{Width=1,Height=16,Background=Ink("#35FFFFFF")});
         line.Children.Add(minus);line.Children.Add(plus);
-        var box=new Border{Child=line,CornerRadius=new CornerRadius(8),BorderBrush=Ink("#E3E2DE"),Background=Brushes.White,
+        input.Background=Brushes.Transparent;
+        var box=new Border{Child=line,CornerRadius=new CornerRadius(8),BorderBrush=Ink("#35FFFFFF"),Background=Ink("#30000000"),
             BorderThickness=new Thickness(1),Height=32,Padding=new Thickness(1,0,1,0),VerticalAlignment=VerticalAlignment.Center};
         input.GotKeyboardFocus+=delegate{box.BorderBrush=Ink(Primary);input.SelectAll();};
-        input.LostKeyboardFocus+=delegate{box.BorderBrush=Ink("#E3E2DE");};
+        input.LostKeyboardFocus+=delegate{box.BorderBrush=Ink("#35FFFFFF");};
         var row=Row(title,box);
         if(enabledBy!=null)Depends(enabledBy,row);
         input.TextChanged+=delegate{QueuePreview();};
@@ -202,7 +203,7 @@ internal sealed partial class Settings : Window {
         }
         if(!tones.Children.OfType<RadioButton>().Any(t=>t.IsChecked==true))((RadioButton)tones.Children[0]).IsChecked=true;
         edits.Add(delegate{p.Tone=(string)tones.Children.OfType<RadioButton>().First(t=>t.IsChecked==true).Content;});
-        Row("文字颜色",new Border{Background=Ink("#F2F1EE"),CornerRadius=new CornerRadius(9),
+        Row("文字颜色",new Border{Background=Ink("#30000000"),CornerRadius=new CornerRadius(9),
             Width=202,Height=34,Padding=new Thickness(3),Child=tones,VerticalAlignment=VerticalAlignment.Center});
         Choice("字体",p.Font,Fonts.SystemFontFamilies.Select(f=>f.Source).Where(Preferences.ValidFont).Distinct().OrderBy(f=>f),v=>p.Font=v);
         Num("整体缩放",p.Scale,Preferences.ScaleRange,"%",v=>p.Scale=v);
@@ -322,38 +323,20 @@ internal sealed partial class Settings : Window {
     readonly List<Border> previews=new List<Border>();
     readonly List<TextBlock> previewRatios=new List<TextBlock>();
     bool? previewDark;
-    static Brush PreviewBackground(bool light){
-        var brush=new LinearGradientBrush{StartPoint=new Point(0,0),EndPoint=new Point(1,.45)};
-        var colors=light?new[]{"#FFAC79","#FFDFC5","#FBF1E7","#E6E2DD","#FFCE9C"}:
-            new[]{"#A44423","#502727","#222023","#282527","#874225"};
-        double[] stops={0,.21,.46,.8,1};
-        for(int i=0;i<colors.Length;i++)brush.GradientStops.Add(new GradientStop(((SolidColorBrush)Ink(colors[i])).Color,stops[i]));
-        brush.Freeze();
-        return brush;
-    }
     internal void SetPreviewTone(bool darkInk){
         if(previewDark==darkInk)return;
         previewDark=darkInk;
-        var background=PreviewBackground(darkInk);
+        var background=Ink(darkInk?"#DCE4EEF7":"#35000000");
         foreach(var card in previews)card.Background=background;
     }
     Border DesktopPreview(){
         var surface=new Grid();
-        var art=new Canvas{Width=740,Height=178};
-        for(int i=0;i<28;i++){
-            var curve=new PathGeometry();
-            var line=new PathFigure{StartPoint=new Point(-10,30+i*5)};
-            line.Segments.Add(new BezierSegment(new Point(145,38+i*6),new Point(45+i*6,150),new Point(300,206+i*4),true));
-            curve.Figures.Add(line);
-            art.Children.Add(new System.Windows.Shapes.Path{Data=curve,Stroke=Ink("#45FFA76F"),StrokeThickness=.85});
-        }
-        surface.Children.Add(new Viewbox{Child=art,Stretch=Stretch.Fill});
         var mirror=new System.Windows.Shapes.Rectangle{Fill=new VisualBrush(widget){AutoLayoutContent=false,Stretch=Stretch.Uniform}};
         mirror.SetBinding(WidthProperty,new System.Windows.Data.Binding("ActualWidth"){Source=widget});
         mirror.SetBinding(HeightProperty,new System.Windows.Data.Binding("ActualHeight"){Source=widget});
         surface.Children.Add(new Viewbox{Child=mirror,StretchDirection=System.Windows.Controls.StretchDirection.DownOnly,Margin=new Thickness(18,12,18,12)});
         var ratio=Txt(p.Scale+"%",11,"#FFFFFF",true);
-        var badge=new Border{Child=ratio,CornerRadius=new CornerRadius(6),Background=Ink("#90000000"),
+        var badge=new Border{Child=ratio,CornerRadius=new CornerRadius(6),Background=Ink("#720B1522"),
             HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top,
             Padding=new Thickness(7,3,7,3),Margin=new Thickness(11)};
         surface.Children.Add(badge);
@@ -379,9 +362,9 @@ internal sealed partial class Settings : Window {
         controls.Children.Add(WindowButton("\uE8BB","关闭",Close));
         var brand=Inline();
         var mark=new Grid{Width=28,Height=28,Margin=new Thickness(0,0,9,0)};
-        mark.Children.Add(new Border{CornerRadius=new CornerRadius(8),Background=Ink(InkColor)});
+        mark.Children.Add(new Border{CornerRadius=new CornerRadius(8),Background=Ink("#24FFFFFF")});
         mark.Children.Add(new System.Windows.Shapes.Path{Data=Geometry.Parse("M6,7 H12 V21 H6 Z M15,15 H22 V21 H15 Z"),Fill=Brushes.White});
-        mark.Children.Add(new System.Windows.Shapes.Ellipse{Width=7,Height=7,Margin=new Thickness(15,6,6,15),Fill=Ink("#FF7736")});
+        mark.Children.Add(new System.Windows.Shapes.Ellipse{Width=7,Height=7,Margin=new Thickness(15,6,6,15),Fill=Ink("#A8D9FF")});
         brand.Children.Add(mark);
         brand.Children.Add(Txt("DeskGlimpse",17,InkColor,true));
         brand.Children.Add(Txt("   /   设置",13,Muted));
@@ -404,13 +387,19 @@ internal sealed partial class Settings : Window {
         Closed+=delegate{finished=true;pending.Stop();};
         Title="DeskGlimpse 设置";Width=Math.Min(792,SystemParameters.WorkArea.Width-28);Height=Math.Min(646,SystemParameters.WorkArea.Height-32);
         MinWidth=Math.Min(440,Width);MinHeight=Math.Min(348,Height);WindowStartupLocation=WindowStartupLocation.CenterScreen;
-        FontFamily=new FontFamily("Segoe UI, Microsoft YaHei UI");FontSize=13;Foreground=Ink(InkColor);Background=Brushes.White;
-        UseLayoutRounding=true;TextOptions.SetTextFormattingMode(this,TextFormattingMode.Display);
+        FontFamily=new FontFamily("Segoe UI, Microsoft YaHei UI");FontSize=13;Foreground=Ink(InkColor);Background=Brushes.Transparent;
+        WindowStyle=WindowStyle.None;
+        AllowsTransparency=true;
+        UseLayoutRounding=true;TextOptions.SetTextFormattingMode(this,TextFormattingMode.Ideal);
+        TextOptions.SetTextRenderingMode(this,TextRenderingMode.Grayscale);
         Resources=(ResourceDictionary)System.Windows.Markup.XamlReader.Parse(Theme);
         var frame=new Grid{Background=Background};
-        var root=new DockPanel{Background=Ink("#F7F6F3")};
+        var glass=new LinearGradientBrush(Color.FromArgb(192,20,28,39),Color.FromArgb(210,14,20,29),65);
+        frame.Children.Add(new Border{Background=glass,BorderBrush=Ink("#45FFFFFF"),
+            BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(18)});
+        var root=new DockPanel{Margin=new Thickness(1)};
         frame.Children.Add(root);
-        var bar=new Border{Child=TitleBar(),Background=Brushes.White};
+        var bar=TitleBar();
         DockPanel.SetDock(bar,Dock.Top);
         root.Children.Add(bar);
         var ok=ButtonFor("保存",true);var cancel=ButtonFor("取消");ok.Margin=new Thickness(8,0,0,0);
@@ -433,7 +422,7 @@ internal sealed partial class Settings : Window {
         descriptor.AddValueChanged(error,updateHint);
         Closed+=delegate{descriptor.RemoveValueChanged(error,updateHint);};
         var footer=new Border{Child=Pair(status,buttons),MinHeight=64,Padding=new Thickness(24,8,24,8),
-            Background=Brushes.White,BorderBrush=Ink("#E9E8E4"),BorderThickness=new Thickness(0,1,0,0)};
+            BorderBrush=Ink("#25FFFFFF"),BorderThickness=new Thickness(0,1,0,0)};
         DockPanel.SetDock(footer,Dock.Bottom);
         root.Children.Add(footer);
         root.Children.Add(tabs);
