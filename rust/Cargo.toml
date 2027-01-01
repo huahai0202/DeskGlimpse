@@ -1,7 +1,7 @@
 [package]
 default-run="DeskGlimpse"
 name="deskglimpse"
-version="4.5.0"
+version="4.5.3"
 edition="2024"
 
 [[bin]]
@@ -26,7 +26,7 @@ urlencoding="2"
 tao="0.34"
 windows-numerics="0.2"
 image={version="0.25",default-features=false, features=["jpeg","png","bmp"]}
-windows={version="0.61",features=["ApplicationModel_DataTransfer","Win32_Devices_Display","Win32_Graphics_Direct2D","Win32_Graphics_Direct2D_Common","Win32_Graphics_DirectWrite","Win32_Graphics_Dxgi_Common","Win32_Graphics_Gdi","Win32_UI_Input_KeyboardAndMouse","Win32_System_WinRT","Win32_UI_WindowsAndMessaging","Win32_System_Threading","Win32_Storage_FileSystem","Win32_System_IO","Win32_System_Performance","Win32_System_SystemInformation","Win32_Media_Audio_Endpoints","Win32_System_Com_StructuredStorage","Win32_System_Variant","Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock","Devices_Enumeration","Devices_Power","Gaming_Input","Media_Control","Networking_Connectivity","Networking_NetworkOperators","Storage_Streams","System_Power","Foundation_Collections"]}
+windows={version="0.61",features=["ApplicationModel_DataTransfer","Graphics_Imaging","Win32_Devices_Display","Win32_Graphics_Direct2D","Win32_Graphics_Direct2D_Common","Win32_Graphics_DirectWrite","Win32_Graphics_Dxgi_Common","Win32_Graphics_Gdi","Win32_UI_Input_KeyboardAndMouse","Win32_System_WinRT","Win32_UI_WindowsAndMessaging","Win32_System_Threading","Win32_Storage_FileSystem","Win32_System_IO","Win32_System_Performance","Win32_System_SystemInformation","Win32_Media_Audio_Endpoints","Win32_System_Com_StructuredStorage","Win32_System_Variant","Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock","Devices_Enumeration","Devices_Power","Gaming_Input","Media_Control","Networking_Connectivity","Networking_NetworkOperators","Storage_Streams","System_Power","Foundation_Collections"]}
 chinese-lunisolar-calendar = "0.2.5"
 [profile.release]
 strip=true

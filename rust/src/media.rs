@@ -130,27 +130,58 @@ fn track(session: &Session) -> Option<V> {
         "direct":direct,"toggle":direct || enabled(|c|c.IsPlayPauseToggleEnabled())}),
     )
 }
-fn select(manager: &Manager) -> Option<(Session, V)> {
-    let current = manager.GetCurrentSession().ok();
-    let mut paused = None;
-    let sessions = manager.GetSessions().ok();
-    let others = (0..sessions
-        .as_ref()
-        .and_then(|v| v.Size().ok())
-        .unwrap_or(0)
-        .min(16))
-        .filter_map(|i| sessions.as_ref()?.GetAt(i).ok())
-        .filter(|s| Some(s) != current.as_ref());
-    for s in current.iter().cloned().chain(others) {
-        let Some(data) = track(&s) else { continue };
-        if data["playing"] == true {
-            return Some((s, data));
-        }
-        if paused.is_none() {
-            paused = Some((s, data))
+fn priority(v: &V) -> u8 {
+    let source = v["source"].as_str().unwrap_or("").to_ascii_lowercase();
+    let browser = [
+        "chrome",
+        "msedge",
+        "microsoftedge",
+        "firefox",
+        "brave",
+        "bilibili",
+        "opera",
+        "vivaldi",
+    ]
+    .iter()
+    .any(|id| source.contains(id));
+    2 * u8::from(v["playing"] == true) + u8::from(!browser)
+}
+fn candidates(manager: &Manager) -> Vec<Session> {
+    let mut result = Vec::new();
+    if let Ok(current) = manager.GetCurrentSession() {
+        result.push(current);
+    }
+    if let Ok(all) = manager.GetSessions() {
+        for i in 0..all.Size().unwrap_or(0).min(16) {
+            if let Ok(s) = all.GetAt(i)
+                && !result.contains(&s)
+            {
+                result.push(s);
+            }
         }
     }
-    paused
+    result
+}
+fn preferred(sessions: &[Session]) -> Option<(Session, V)> {
+    // Keep system order for equally ranked sessions. Browsers can label videos as music.
+    let mut best = None;
+    let mut score = 0;
+    for s in sessions {
+        let Some(v) = track(s) else { continue };
+        let rank = priority(&v);
+        if best.is_none() || rank > score {
+            best = Some((s.clone(), v));
+            score = rank;
+        }
+        if score == 3 {
+            break;
+        }
+    }
+    best
+}
+#[cfg(test)]
+fn select(manager: &Manager) -> Option<(Session, V)> {
+    preferred(&candidates(manager))
 }
 fn timeline(s: &Session) -> Option<V> {
     let t = s.GetTimelineProperties().ok()?;
@@ -292,7 +323,7 @@ impl TrackClock {
                 && self.previous["position"] == t["position"];
             let continuing = t["position"].as_i64().unwrap_or_default() > 20_000_000
                 && t["position"].as_i64() >= self.previous["position"].as_i64();
-            if identical || (settling && continuing) {
+            if settling && (identical || continuing) {
                 return json!({"pending":true});
             }
         }
@@ -311,6 +342,7 @@ pub fn start(proxy: crate::Proxy) -> std::sync::mpsc::Sender<Request> {
         let mut manager = None;
         let mut _manager_events = None;
         let mut _session_events = None;
+        let mut watched: Vec<(Session, Listeners)> = Vec::new();
         let mut cover: Option<Cover> = None;
         let mut selected: Option<(Session, V)> = None;
         let mut clock = TrackClock::default();
@@ -347,21 +379,31 @@ pub fn start(proxy: crate::Proxy) -> std::sync::mpsc::Sender<Request> {
                 manager = Manager::RequestAsync().ok().and_then(|a| a.get().ok());
                 _manager_events=manager.as_ref().map(|m|listen!(m,proxy,CurrentSessionChanged=>RemoveCurrentSessionChanged,SessionsChanged=>RemoveSessionsChanged));
             }
-            let next = manager.as_ref().and_then(select);
+            let sessions = manager.as_ref().map(candidates).unwrap_or_default();
+            // A paused player can resume without a CurrentSessionChanged notification.
+            watched.retain(|(s, _)| sessions.contains(s));
+            for s in &sessions {
+                if !watched.iter().any(|(old, _)| old == s) {
+                    let events = listen!(s,proxy,PlaybackInfoChanged=>RemovePlaybackInfoChanged,MediaPropertiesChanged=>RemoveMediaPropertiesChanged);
+                    watched.push((s.clone(), events));
+                }
+            }
+            let next = preferred(&sessions);
             let changed = matches!((&selected,&next),(Some((_,a)),Some((_,b))) if !same_track(a,b));
-            if changed || next.is_none() {
+            let switched = selected.as_ref().map(|(s, _)| s) != next.as_ref().map(|(s, _)| s);
+            // Timeline metadata belongs to one session. A returning player may reuse the exact
+            // position and timestamp from before a browser interruption.
+            if switched {
+                clock = TrackClock::default();
+            }
+            if changed || switched || next.is_none() {
                 cover = None;
             }
-            if changed || selected.is_none() && next.is_some() {
+            if changed || switched && next.is_some() {
                 retries = vec![40, 90, 180, 350, 700].into_iter();
             }
-            // Some players briefly stop between songs. Retain only the previous
-            // clock so that an old duration cannot be attached to the new song.
-            if next.is_none() && clock.last.is_object() {
-                clock.previous = clock.last.take();
-            }
-            if selected.as_ref().map(|(s, _)| s) != next.as_ref().map(|(s, _)| s) {
-                _session_events=next.as_ref().map(|(s,_)|listen!(s,proxy,MediaPropertiesChanged=>RemoveMediaPropertiesChanged,PlaybackInfoChanged=>RemovePlaybackInfoChanged,TimelinePropertiesChanged=>RemoveTimelinePropertiesChanged));
+            if switched {
+                _session_events=next.as_ref().map(|(s,_)|listen!(s,proxy,TimelinePropertiesChanged=>RemoveTimelinePropertiesChanged));
             }
             selected = next;
             if selected.is_none() && manager.as_ref().is_some_and(|m| m.GetSessions().is_err()) {
@@ -398,6 +440,25 @@ pub fn start(proxy: crate::Proxy) -> std::sync::mpsc::Sender<Request> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn returning_player_beats_browser() {
+        let mut song = json!({"source":"Salt Player for Windows.exe","playing":false});
+        let mut web = json!({"source":"Chrome","playing":true});
+        assert!(priority(&web) > priority(&song));
+        song["playing"] = json!(true);
+        assert!(priority(&song) > priority(&web));
+        web["playing"] = json!(false);
+        assert!(priority(&song) > priority(&web));
+    }
+    #[test]
+    fn unchanged_timestamp_after_interruption() {
+        let mut clock = TrackClock::default();
+        let t = json!({"duration":1800000000,"position":900000000,"updated":1200});
+        clock.sample(false, Some(t.clone()), false);
+        assert_eq!(clock.sample(true, Some(t.clone()), true)["pending"], true);
+        assert_eq!(clock.sample(false, Some(t.clone()), false), t);
+        assert!(progress(&json!({"timeline":t}), 1200).is_some());
+    }
     #[test]
     fn delayed_duration() {
         let mut c = TrackClock::default();

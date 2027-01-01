@@ -1,30 +1,36 @@
 <p align="center">
-  <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v4.5.0 · Windows 11 原生 Rust 透明桌面组件">
+  <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v4.5.3 · Windows 11 原生 Rust 透明桌面组件">
 </p>
 
 <p align="center">
-  <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.5.0/DeskGlimpse-Setup-4.5.0-x64.exe"><img src="docs/setup.svg" width="220" alt="下载中文安装版 EXE"></a>
+  <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.5.3/DeskGlimpse-Setup-4.5.3-x64.exe"><img src="docs/setup.svg" width="220" alt="下载中文安装版 EXE"></a>
   <a href="https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse.exe"><img src="docs/download.svg" width="220" alt="下载单文件版 EXE"></a>
 </p>
 
 <p align="center">
-  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.5.0">v4.5.0 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">运行说明</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
+  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.5.3">v4.5.3 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">运行说明</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
 </p>
 
 **DeskGlimpse** 是一款适用于 Windows 11 的透明桌面工具。你可以把时间、天气和设备电量放在第一页，把番茄钟和系统性能放在第二页，也可以只留一个音乐播放器。滚动鼠标滚轮即可翻页。
 
-**[下载安装版（Windows x64）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.5.0/DeskGlimpse-Setup-4.5.0-x64.exe)** · [下载免安装版](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.5.0/DeskGlimpse.exe) · [更新说明与 SHA-256 校验值](https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.5.0)
+**[下载安装版（Windows x64）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.5.3/DeskGlimpse-Setup-4.5.3-x64.exe)** · [下载免安装版](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.5.3/DeskGlimpse.exe) · [更新说明与 SHA-256 校验值](https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.5.3)
 
 双击单个 EXE 即可运行。界面由 Rust、Win32、Direct2D 和 DirectWrite 实现，无需 WebView2 或 .NET。主程序使用普通权限，可选的手柄电量服务也集成在同一文件中。
 
-## v4.5.0 更新
+## v4.5.3 更新（含 v4.5.1 和 v4.5.2）
 
-- 拖动组件详情顶部可移动窗口。切换详情与设置页时保留位置，面板底色和透明度跟随月历。
-- 计时器可独立置顶，切换应用或查看其他组件时继续显示。月历、亮度、音量、麦克风、耳机和手柄面板也支持置顶。再次点击图钉取消置顶。
-- 倒计时运行中支持加一分钟，秒表可记圈。剪贴板和亮度列表支持滚轮翻页。
+- **同步歌词**　从浏览器视频切回音乐时，播放器会重新匹配歌词，修复需要切歌才能显示的问题。双行模式下，时间戳相同的原文和译文上下排列、同时换句。没有译文时，第二行预览下一句。
+- **全部备忘**　月历中点击「＋」即可为同一天添加多条备忘。桌面列表覆盖所有日期，优先显示今天和未来的事项。一次最多显示五行，滚动条隐藏，鼠标停在列表上可滚动浏览。点方框标记完成，点正文定位到月历。
+- **倒数日**　编辑已有倒数日时，清空名称并保存即可移除事件，保留桌面组件。
+- **多窗口**　不同组件的详情面板可以同时打开、分别移动。切换焦点时面板保持打开，点击图钉可让支持置顶的面板留在其他窗口上方。
+- **剪贴板**　面板支持置顶，打开期间自动刷新。图片记录显示缩略图和尺寸，点击记录即可重新复制。
+- **亮度与 Codex 额度**　亮度面板移除了重叠的刷新和置顶按钮，打开期间约每 4 秒检测一次。Codex 额度组件在桌面可见时每分钟自动更新所选账号的额度。
+
+> **备忘兼容性**　新版可读取旧备忘。添加同日多条备忘或标记完成后，请避免在 v4.5.0 及更早版本中编辑备忘，以免丢失条目或完成状态。
 
 ## 主要功能
 
+- **独立面板**　拖动详情面板顶部可调整位置，底色和透明度跟随月历。计时器、月历、剪贴板、音量、麦克风、耳机和手柄面板支持置顶。
 - **自由分页**　从 27 个组件中挑选常用项。进入「展开整理」新增页面，跨页拖动组件，或删除空页。第一页没放满也能用下一页。
 - **主题与布局**　六种主题色，支持单列、双列、跨列及每个组件独立的大小、颜色和不透明度。可选择显示器、拖动定位、吸附边缘或锁定位置。
 - **桌面快捷操作**　直接开关移动热点、调整音量、切换麦克风静音。网络延迟可测网关、指定 IPv4，或测量 ChatGPT 网站的 HTTPS 响应时间。
@@ -35,7 +41,7 @@
 
 | 用途 | 可选组件 |
 | --- | --- |
-| 日程与天气 | 时间与日期、天气与气温、近期备忘、倒数日、下班倒计时、休假倒计时 |
+| 日程与天气 | 时间与日期、天气与气温、全部备忘、倒数日、下班倒计时、休假倒计时 |
 | 设备与音频 | 蓝牙耳机、手柄、音乐播放器、输出音量、麦克风、音频频谱 |
 | 专注与时间 | 计时器、番茄钟、久坐提醒、时间进度、开机时长 |
 | 网络与系统 | 实时网速、网络延迟、移动热点、系统性能、硬件温度、磁盘空间 |
@@ -50,7 +56,7 @@
 2. 在「组件」里添加、移除或拖动排序。选中卡片可调整样式，点击「仅显示此项」可单独显示一个组件。
 3. 点击「展开整理」管理页面。将组件拖到目标页，点击「完成整理」，再按 <kbd>Ctrl</kbd> + <kbd>S</kbd> 保存。
 4. 在「外观」调整字体、缩放和透明度，在「布局」调整显示器、位置和间距，在「通用」管理登录启动、节能和动画。
-5. 点击日期打开月历，选中一天可写备忘、设置休息日或倒数日。近期备忘显示从今天起七天内的安排。
+5. 点击日期打开月历，选中一天可写备忘、设置休息日或倒数日。全部备忘支持同日多条、滚动浏览和勾选完成。
 
 <p align="center">
   <img src="docs/rust-settings.png" width="680" alt="DeskGlimpse 组件设置，左侧拖动排序，右侧调整选中组件的样式">
@@ -64,7 +70,7 @@
 
 ## 一个程序，两种运行方式
 
-**安装版**　退出桌面程序，运行 DeskGlimpse-Setup-4.5.0-x64.exe。安装向导使用 .NET Framework 4.8，默认按当前用户安装。旧 MSI 版请先卸载或选择不同目录。新版可通过 Windows「已安装的应用」修复或卸载。
+**安装版**　退出桌面程序，运行 DeskGlimpse-Setup-4.5.3-x64.exe。安装向导使用 .NET Framework 4.8，默认按当前用户安装。旧 MSI 版请先卸载或选择不同目录。新版可通过 Windows「已安装的应用」修复或卸载。
 
 **免安装版**　双击 `DeskGlimpse.exe` 以普通权限显示桌面组件。时钟、天气、音乐、耳机和手柄 DInput 模式都可直接使用。
 

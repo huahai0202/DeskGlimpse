@@ -279,21 +279,37 @@ pub fn avoid_pinned(w: &Window, area: Rect, panels: &[Rect]) {
         return;
     }
     let gap = (8. * w.scale_factor()) as i32;
-    for p in panels {
-        for (x, y) in [
-            (p.left - width - gap, r.top),
-            (p.right + gap, r.top),
-            (r.left, p.bottom + gap),
-            (r.left, p.top - height - gap),
-        ] {
-            let (x, y) = clamp_xy(area, width, height, x, y);
-            if free(x, y) {
-                unsafe {
-                    SetWindowPos(w.hwnd(), 0, x, y, 0, 0, 0x15);
-                }
-                return;
-            }
-        }
+    let xs = std::iter::once(r.left).chain(
+        panels
+            .iter()
+            .flat_map(|p| [p.left - width - gap, p.right + gap]),
+    );
+    let ys = std::iter::once(r.top).chain(
+        panels
+            .iter()
+            .flat_map(|p| [p.bottom + gap, p.top - height - gap]),
+    );
+    let pos = xs
+        .flat_map(|x| ys.clone().map(move |y| (x, y)))
+        .map(|(x, y)| clamp_xy(area, width, height, x, y))
+        .filter(|&(x, y)| free(x, y))
+        .min_by_key(|&(x, y)| x.abs_diff(r.left) + y.abs_diff(r.top));
+    let (x, y) = pos.unwrap_or_else(|| {
+        let offset = gap * 4 * (panels.len() as i32 % 10 + 1);
+        let x = if r.left + width + offset <= area.right {
+            r.left + offset
+        } else {
+            r.left - offset
+        };
+        let y = if r.top + height + offset <= area.bottom {
+            r.top + offset
+        } else {
+            r.top - offset
+        };
+        clamp_xy(area, width, height, x, y)
+    });
+    unsafe {
+        SetWindowPos(w.hwnd(), 0, x, y, 0, 0, 0x15);
     }
 }
 // Preserve the dragged position when switching pages or changing panel size.

@@ -13,6 +13,16 @@ fn field<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
 fn number(input: &mut &[u8]) -> Option<usize> {
     Some(u32::from_le_bytes(input.split_off(..4)?.try_into().ok()?) as usize)
 }
+fn normalized(s: &str) -> String {
+    s.trim()
+        .chars()
+        .filter(|c| !matches!(c, '\u{feff}' | '\u{200b}' | '\u{200e}' | '\u{200f}'))
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
 fn comments(mut data: &[u8], title: &str, artist: &str) -> Option<Lines> {
     field(&mut data)?;
     let count = number(&mut data)?;
@@ -27,8 +37,8 @@ fn comments(mut data: &[u8], title: &str, artist: &str) -> Option<Lines> {
             continue;
         };
         match name.to_ascii_uppercase().as_str() {
-            "TITLE" => song |= value.trim().to_lowercase() == title,
-            "ARTIST" => singer |= value.trim().to_lowercase() == artist,
+            "TITLE" => song |= normalized(value) == title,
+            "ARTIST" => singer |= normalized(value) == artist,
             "LYRICS" | "SYNCEDLYRICS" | "SYNCED LYRICS" | "UNSYNCEDLYRICS" | "UNSYNCED LYRICS"
                 if value.len() <= 256 * 1024 && lyric.is_none() =>
             {
@@ -58,7 +68,11 @@ fn read(file: &mut (impl Read + Seek), title: &str, artist: &str, duration: f64)
                 let packed = u64::from_be_bytes(info[10..18].try_into().ok()?);
                 let rate = packed >> 44;
                 let samples = packed & 0xfffffffff;
-                if rate > 0 && samples > 0 && (samples as f64 / rate as f64 - duration).abs() > 3. {
+                if duration > 0.
+                    && rate > 0
+                    && samples > 0
+                    && (samples as f64 / rate as f64 - duration).abs() > 3.
+                {
                     return None;
                 }
             }
@@ -86,8 +100,8 @@ pub fn lookup(folder: &str, title: &str, artist: &str, duration: f64) -> Option<
     {
         return None;
     }
-    let title = title.trim().to_lowercase();
-    let artist = artist.trim().to_lowercase();
+    let title = normalized(title);
+    let artist = normalized(artist);
     let mut others = Vec::new();
     let check = |p: &Path| read(&mut File::open(p).ok()?, &title, &artist, duration);
     // Avoid enumerating the library for common file names. Metadata is still
@@ -101,6 +115,26 @@ pub fn lookup(folder: &str, title: &str, artist: &str, duration: f64) -> Option<
             let path = dir.join(name);
             if path.symlink_metadata().is_ok_and(|m| m.is_file())
                 && let Some(lines) = check(&path)
+            {
+                return Some(lines);
+            }
+        }
+    }
+    // Player duration can temporarily belong to the prior video. For an exact
+    // filename AND matching artist/title tags, use the embedded timestamps.
+    if !artist.is_empty()
+        && !title.is_empty()
+        && !title.contains(['/', '\\', ':'])
+        && !artist.contains(['/', '\\', ':'])
+    {
+        for name in [
+            format!("{title} - {artist}.flac"),
+            format!("{artist} - {title}.flac"),
+        ] {
+            let path = dir.join(name);
+            if path.symlink_metadata().is_ok_and(|m| m.is_file())
+                && let Ok(mut f) = File::open(path)
+                && let Some(lines) = read(&mut f, &title, &artist, 0.)
             {
                 return Some(lines);
             }

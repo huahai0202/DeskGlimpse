@@ -140,7 +140,7 @@ pub fn scan(write: Option<(&str, u32)>) -> V {
         rows.push(row);
     }
     let note = if write.is_some() && !ok {
-        "未能调节，请刷新后重试"
+        "未能调节，稍后自动更新"
     } else if rows.is_empty() {
         "未找到可控屏幕，请检查 DDC/CI"
     } else {

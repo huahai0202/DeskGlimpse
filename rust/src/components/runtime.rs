@@ -11,9 +11,13 @@ impl App {
                 chrono::Local::now().date_naive(),
             );
         }
-        self.tools.samples(&self.p, &mut samples);
+        self.tools[crate::detail("brightness")].samples(&self.p, &mut samples);
+        for tool in self.tools.iter().filter(|t| t.audio()) {
+            tool.samples(&self.p, &mut samples);
+        }
+
         if grid::has(&self.p, "timer") {
-            samples["timer"] = self.timer_tools.timer_sample();
+            samples["timer"] = self.tools[crate::detail("timer")].timer_sample();
         }
         samples
     }
@@ -106,8 +110,6 @@ impl App {
                 json!([
                     self.media["title"],
                     self.media["artist"],
-                    self.media["source"],
-                    self.media["album"],
                     online,
                     self.p["MusicDir"],
                     duration.map(f64::round)
@@ -115,12 +117,30 @@ impl App {
             } else {
                 V::Null
             };
-        if request != self.lyric_track {
+        let changed = request != self.lyric_track;
+        if changed {
+            self.lyric_misses = 0;
+        }
+        if changed
+            || (self
+                .lyric_retry
+                .is_some_and(|t| std::time::Instant::now() >= t)
+                && self.media["playing"] == true
+                && self.visible)
+        {
+            self.lyric_retry = None;
             self.lyric_serial += 1;
             self.lyric_track = request;
             self.lyrics = Default::default();
             self.lyric_source = "";
-            if !self.lyric_track.is_null() {
+            if let Some((_, lines, source)) = self
+                .lyric_cache
+                .iter()
+                .find(|(key, _, _)| key == &self.lyric_track)
+            {
+                self.lyrics = lines.clone();
+                self.lyric_source = source;
+            } else if !self.lyric_track.is_null() {
                 let serial = self.lyric_serial;
                 let proxy = self.proxy.clone();
                 let title = ui::s(&self.media["title"]).to_owned();

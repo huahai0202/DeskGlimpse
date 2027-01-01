@@ -21,7 +21,9 @@ fn karaoke(
         let active = &lines[i];
         let until = lines.get(i + 1).map_or(end, |l| l.start);
         let span = (260. / c.speed).min(((until - active.start) as f32 * 0.55).max(1.));
-        let t = if c.motion && playing && c.scrub.is_none() && i > 0 {
+        // A one-row slide would briefly pair a translation with the wrong lyric.
+        let paired = active.translation.is_some() || (i > 0 && lines[i - 1].translation.is_some());
+        let t = if !paired && c.motion && playing && c.scrub.is_none() && i > 0 {
             ((ms - active.start) as f32 / span).clamp(0., 1.)
         } else {
             1.
@@ -42,7 +44,9 @@ fn karaoke(
             1. - slide * if double { 0.42 } else { 1. },
             progress,
         );
-        if double && let Some(next) = lines.get(i + 1) {
+        if double && let Some(translation) = active.translation.as_deref() {
+            c.lyric_line(rect(1.), translation, col, accent, 0.82, None);
+        } else if double && let Some(next) = lines.get(i + 1) {
             c.lyric_line(rect(1.), next, col, accent, 0.58 * (1. - slide), None);
         }
     } else if double && let Some(next) = lines.first() {
@@ -209,7 +213,7 @@ pub(super) fn draw(
             let expanded = c.meter(4, if active && seek { 1. } else { 0. }, smooth);
             let height = 2. + expanded * 1.8;
             let tint = if dark { 0xff08698b } else { 0xff86dafa };
-            if data["lyrics"] == true {
+            if o["Lyrics"] == true && !c.lyrics.is_empty() {
                 let ms = (position as f64 * duration * 1000.).round() as i64;
                 karaoke(
                     c,

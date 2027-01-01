@@ -137,6 +137,17 @@ pub(crate) fn request(op: &str, target: &str) -> V {
 fn rows(v: &V) -> &[V] {
     v["rows"].as_array().map_or(&[], Vec::as_slice)
 }
+pub(crate) fn scheduled(v: &V) -> Option<(String, String)> {
+    if v["armed"].is_string() {
+        return None;
+    }
+    let id = rows(v).get(selected(v)).map(|r| s(&r["id"])).unwrap_or("");
+    Some(if id.is_empty() {
+        ("read".into(), String::new())
+    } else {
+        ("refresh".into(), id.to_owned())
+    })
+}
 fn selected(v: &V) -> usize {
     let a = rows(v);
     a.iter()
@@ -321,13 +332,18 @@ pub(super) fn draw(
     } else {
         s(&row["time"])
     };
-    let controls = if current { 56. } else { 116. };
+    let controls = if armed {
+        116.
+    } else if current {
+        0.
+    } else {
+        56.
+    };
     c.song_text([0., 81., w - controls - 4., 29.], message, 11., fg, false);
     if armed {
         button(c, [w - 116., 81., 54., 29.], "cancel", "取消", false);
         button(c, [w - 56., 81., 56., 29.], "confirm", "确认", true);
     } else {
-        button(c, [w - controls, 81., 56., 29.], "refresh", "刷新", false);
         if !current {
             button(c, [w - 56., 81., 56., 29.], "arm", "切换", false);
         }

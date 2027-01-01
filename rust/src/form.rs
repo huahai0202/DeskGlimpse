@@ -201,7 +201,7 @@ impl Edit {
                     "key" => 256,
                     "host" | "MusicDir" => 262,
                     "query" => 72,
-                    "memo" | "event_name" => 80,
+                    "memo" | "new_memo" | "event_name" => 80,
                     "AudioName" | "PadName" => 20,
                     _ => 4,
                 })),
@@ -289,7 +289,7 @@ impl Form {
             k if k.starts_with("part:") => crate::grid::part(&self.draft, &k[5..]).into(),
             k if k.starts_with("extra:") => crate::grid::arg(&self.draft, &k[6..]).into(),
             "event_name" => self.calendar.event_name.clone().unwrap_or_default(),
-            "memo" => self.calendar.begin_memo(),
+            "memo" | "new_memo" => self.calendar.begin_memo(k == "new_memo"),
             "host" => self.host.clone(),
             "key" => self.key.clone(),
             "query" => self.query.clone(),
@@ -309,7 +309,7 @@ impl Form {
                 self.draft["Grid"]["args"][&k[6..]] = json!(v.trim().trim_matches('"'))
             }
             "event_name" => self.calendar.event_name = Some(v.trim().into()),
-            "memo" => self.calendar.save_memo(v.trim()),
+            "memo" | "new_memo" => self.calendar.save_memo(v.trim()),
             "host" => self.host = v,
             "MusicDir" => self.draft["MusicDir"] = json!(v.trim().trim_matches('"')),
             k @ ("AudioName" | "PadName") => self.draft[k] = json!(v.trim()),

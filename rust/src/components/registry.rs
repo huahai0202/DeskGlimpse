@@ -82,10 +82,10 @@ pub const CATALOG: &[Component] = &[
     },
     Component {
         id: "RecentMemos",
-        name: "近期备忘",
+        name: "全部备忘",
         icon: '\u{e70b}',
         source: Source::Calendar,
-        help: "显示今天起 7 天内的全部备忘",
+        help: "显示所有日期的备忘，滚轮浏览，点击方框标记完成",
         default: "",
         fields: &[],
         choices: &[],

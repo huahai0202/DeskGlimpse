@@ -5,6 +5,7 @@ pub type Lines = Arc<Vec<Line>>;
 pub struct Line {
     pub start: i64,
     pub text: String,
+    pub translation: Option<Box<Line>>,
     // Relative milliseconds and UTF-16 positions used by DirectWrite.
     pub cues: Arc<[(i64, u32)]>,
 }
@@ -117,6 +118,7 @@ pub(crate) fn parse(text: &str) -> Lines {
                 rows.push(Line {
                     start: t,
                     text: line.clone(),
+                    translation: None,
                     cues: cues.clone(),
                 });
             }
@@ -126,7 +128,26 @@ pub(crate) fn parse(text: &str) -> Lines {
         line.start -= offset
     }
     rows.sort_by_key(|r| r.start);
-    Arc::new(rows)
+    // Equal timestamps describe a single cue. Keep the syllable-timed
+    // original first, even when the translation block precedes it.
+    let mut groups: Vec<Line> = Vec::with_capacity(rows.len());
+    for mut line in rows {
+        let Some(group) = groups.last_mut().filter(|g| g.start == line.start) else {
+            groups.push(line);
+            continue;
+        };
+        if line.text.is_empty() {
+            continue;
+        }
+        if group.text.is_empty() || (group.cues.is_empty() && !line.cues.is_empty()) {
+            std::mem::swap(&mut group.text, &mut line.text);
+            std::mem::swap(&mut group.cues, &mut line.cues);
+        }
+        if !line.text.is_empty() && line.text != group.text && group.translation.is_none() {
+            group.translation = Some(Box::new(line));
+        }
+    }
+    Arc::new(groups)
 }
 pub fn current(lines: &Lines, ms: i64) -> Option<usize> {
     lines
@@ -230,4 +251,27 @@ fn syllables() {
     assert_eq!(current(&l, 2500), Some(0));
     assert_eq!(current(&l, 3000), Some(1));
     assert_eq!(current(&l, 0), None);
+}
+
+#[test]
+fn bilingual_cues_have_one_playback_interval() {
+    let lines = parse("[00:01.000]A[00:01.500]B\n[00:01.000]甲乙\n[00:02.000]C\n[00:02.000]丙");
+    assert_eq!(lines.len(), 2);
+    for ms in [1000, 1499, 1999] {
+        let row = &lines[current(&lines, ms).unwrap()];
+        assert_eq!(row.text, "AB");
+        assert_eq!(row.translation.as_ref().unwrap().text, "甲乙");
+        assert!(row.highlight(ms, 2000).is_some());
+    }
+    assert_eq!(at(&lines, 2000), "C");
+    assert_eq!(lines[1].translation.as_ref().unwrap().text, "丙");
+}
+#[test]
+fn original_survives_reversed_blank_and_duplicate_cues() {
+    let lines = parse("[00:01]译文\n[00:01]A[00:01.5]B\n[00:02]C\n[00:02]C\n[00:02]\n[00:03]D");
+    assert_eq!(at(&lines, 1000), "AB");
+    assert_eq!(lines[0].translation.as_ref().unwrap().text, "译文");
+    assert_eq!(at(&lines, 2000), "C");
+    assert!(lines[1].translation.is_none());
+    assert_eq!(at(&lines, 3000), "D");
 }

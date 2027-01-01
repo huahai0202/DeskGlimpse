@@ -55,8 +55,8 @@ use windows::Win32::UI::{
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 #[derive(Debug)]
 enum Msg {
-    AudioPanel(u64, V),
-    Tool(bool, u64, V),
+    AudioPanel(usize, u64, V),
+    Tool(bool, u64, V, clip_history::Images),
     Key(usize),
     MediaChanged,
     Samples(u64, V),
@@ -74,8 +74,14 @@ const CAL: usize = 3;
 const MENU: usize = 4;
 const BOARD: usize = 5;
 const DETAIL: usize = BOARD + 1;
-const TIMER: usize = DETAIL + 1;
-const PANEL_COUNT: usize = TIMER + 1;
+const PANEL_COUNT: usize = DETAIL + components::CATALOG.len();
+fn detail(id: &str) -> usize {
+    DETAIL
+        + components::CATALOG
+            .iter()
+            .position(|c| c.id == id)
+            .expect("registered component")
+}
 
 struct Panel {
     board: grid::BoardMotion,
@@ -95,7 +101,12 @@ impl Panel {
         let settings = i == SETTINGS;
         let a = desktop::screen(&desktop::screens(), p).work;
         let mut b = WindowBuilder::new()
-            .with_title(
+            .with_title(if i >= DETAIL {
+                format!(
+                    "DeskGlimpse · {}",
+                    grid::name(components::CATALOG[i - DETAIL].id)
+                )
+            } else {
                 [
                     "DeskGlimpse",
                     "DeskGlimpse 设置",
@@ -103,10 +114,9 @@ impl Panel {
                     "月历",
                     "快捷菜单",
                     "DeskGlimpse · 桌面整理",
-                    "DeskGlimpse · 组件详情",
-                    "DeskGlimpse · 计时器",
-                ][i],
-            )
+                ][i]
+                    .to_owned()
+            })
             .with_decorations(false)
             .with_undecorated_shadow(false)
             .with_focused(false)
@@ -192,7 +202,7 @@ impl Panel {
         let dpi = win.scale_factor();
         let aw = (area.right - area.left) as f32 / dpi as f32 - 14.;
         let ah = (area.bottom - area.top) as f32 / dpi as f32 - 12.;
-        if !self.shown && matches!(i, ALERT | CAL | DETAIL | TIMER) {
+        if !self.shown && (matches!(i, ALERT | CAL) || i >= DETAIL) {
             desktop::position(
                 win,
                 396f32.min(aw) as _,
@@ -241,7 +251,7 @@ impl Panel {
                     c.shadow = 0;
                 }
                 SETTINGS => f.draw(c, data, frame),
-                DETAIL | TIMER => size = tools.panel(c, data, self.pinned),
+                DETAIL.. => size = tools.panel(c, data, self.pinned),
                 MENU => ui::menu(c),
                 BOARD => {
                     grid::overview(c, &f.draft, &mut self.board);
@@ -337,8 +347,7 @@ struct Drag {
     moved: bool,
 }
 struct App {
-    tools: components::tools::Tools,
-    timer_tools: components::tools::Tools,
+    tools: Vec<components::tools::Tools>,
     samples: sources::Hub,
     screens: Vec<desktop::Screen>,
     drag: Option<Drag>,
@@ -349,7 +358,7 @@ struct App {
     state: V,
     window_title: String,
     frame: usize,
-    views: [Option<Panel>; PANEL_COUNT],
+    views: Vec<Option<Panel>>,
     saved: V,
     p: V,
     audio: V,
@@ -360,7 +369,10 @@ struct App {
     lyrics: lyrics::Lines,
     lyric_source: &'static str,
     lyric_track: V,
+    lyric_cache: std::collections::VecDeque<(V, lyrics::Lines, &'static str)>,
     lyric_serial: u64,
+    lyric_retry: Option<Instant>,
+    lyric_misses: usize,
     player: Option<std::sync::mpsc::Sender<media::Request>>,
     w: Weather,
     hidden: weather::HiddenAlerts,
@@ -375,6 +387,8 @@ struct App {
     size: (f64, f64),
     page: usize,
     page_delta: f32,
+    memo_delta: f32,
+    memo_offset: usize,
     reveal: String,
     manual: i64,
     failures: usize,
@@ -383,8 +397,7 @@ struct App {
 impl App {
     fn new(proxy: Proxy, p: V, w: Weather, hidden: weather::HiddenAlerts) -> Self {
         Self {
-            tools: Default::default(),
-            timer_tools: Default::default(),
+            tools: (0..PANEL_COUNT).map(|_| Default::default()).collect(),
             samples: Default::default(),
             screens: desktop::screens(),
             drag: None,
@@ -394,7 +407,7 @@ impl App {
             state: V::Null,
             window_title: String::new(),
             frame: 0,
-            views: std::array::from_fn(|_| None),
+            views: (0..PANEL_COUNT).map(|_| None).collect(),
             saved: p.clone(),
             p,
             w,
@@ -410,7 +423,10 @@ impl App {
             lyrics: Default::default(),
             lyric_source: "",
             lyric_track: V::Null,
+            lyric_cache: Default::default(),
             lyric_serial: 0,
+            lyric_retry: None,
+            lyric_misses: 0,
             player: None,
             due: HashMap::new(),
             busy: HashSet::new(),
@@ -420,6 +436,8 @@ impl App {
             size: (414., 164.),
             page: 0,
             page_delta: 0.,
+            memo_delta: 0.,
+            memo_offset: 0,
             reveal: String::new(),
             manual: 0,
             failures: 0,
@@ -453,17 +471,18 @@ impl App {
         if i == SETTINGS && self.views[BOARD].is_some() {
             return;
         }
-        // Newly opened panels should not cover a pinned timer at the default anchor.
-        let avoid = if matches!(i, TIMER | DETAIL | CAL | ALERT)
+        // Place new panels beside existing windows when there is space.
+        let avoid = if (i >= DETAIL || matches!(i, CAL | ALERT))
             && self.views[i].as_ref().is_some_and(|v| !v.shown)
         {
-            [TIMER, CAL, DETAIL]
+            [CAL, ALERT]
                 .into_iter()
+                .chain(DETAIL..PANEL_COUNT)
                 .filter(|&j| j != i)
                 .filter_map(|j| {
                     self.views[j]
                         .as_ref()
-                        .filter(|v| v.pinned)
+                        .filter(|v| v.shown)
                         .map(|v| desktop::rect(&v.window))
                 })
                 .collect::<Vec<_>>()
@@ -501,11 +520,7 @@ impl App {
             frame,
             parent,
             desktop::screen(&self.screens, &self.p),
-            if i == TIMER {
-                &self.timer_tools
-            } else {
-                &self.tools
-            },
+            &self.tools[i],
         ) {
             Ok(_) if !avoid.is_empty() => desktop::avoid_pinned(
                 &v.window,
@@ -531,11 +546,8 @@ impl App {
         &self.views[0].as_ref().unwrap().window
     }
     fn close(&mut self, i: usize) {
-        if i == TIMER {
-            self.timer_tools.close()
-        }
-        if i == DETAIL {
-            self.tools.close()
+        if i >= DETAIL {
+            self.tools[i].close();
         }
         if i == SETTINGS {
             self.views[BOARD] = None;
@@ -563,15 +575,15 @@ impl App {
         coords(&self.saved) != coords(&self.p)
     }
     fn update(&mut self) {
-        self.tools.sync(&self.saved, &self.proxy);
-        if self.views[TIMER].is_some() && !grid::has(&self.p, "timer") {
-            self.close(TIMER)
+        let timer = detail("timer");
+        self.tools[detail("brightness")].sync(&self.saved, &self.proxy);
+        for i in DETAIL..PANEL_COUNT {
+            if self.views[i].is_some() && !grid::has(&self.p, &self.tools[i].active) {
+                self.close(i)
+            }
         }
-        if !grid::has(&self.saved, "timer") && self.timer_tools.active.is_empty() {
-            self.timer_tools = Default::default();
-        }
-        if self.views[DETAIL].is_some() && !grid::has(&self.p, &self.tools.active) {
-            self.close(DETAIL)
+        if !grid::has(&self.saved, "timer") && self.tools[timer].active.is_empty() {
+            self.tools[timer] = Default::default();
         }
         self.update_components();
         let t = now();
@@ -608,7 +620,12 @@ impl App {
         opts.as_object_mut().unwrap().remove("ProtectedKey");
         opts.as_object_mut().unwrap().remove("ApiHost");
         let dark = self.p["Tone"] == "深色" || (self.p["Tone"] == "自动" && self.light);
-        let mut data = json!({"editing":self.views[SETTINGS].is_some(),"samples":self.component_samples(),"memos":if grid::has(&self.p,"RecentMemos"){calendar::recent()}else{V::Null},"lyricSource":self.lyric_source,"lyrics":!self.lyrics.is_empty(),"type":"state","o":opts,"weather":w,"audio":self.audio,"pad":self.pad,"media":self.media,"dark":dark,"selected":self.selected,"active":self.visible||self.views[SETTINGS].is_some()});
+        let (memos, total) = if grid::has(&self.p, "RecentMemos") {
+            calendar::recent(&mut self.memo_offset)
+        } else {
+            (V::Null, 0)
+        };
+        let mut data = json!({"editing":self.views[SETTINGS].is_some(),"samples":self.component_samples(),"memos":memos,"memoTotal":total,"memoOffset":self.memo_offset,"lyricSource":self.lyric_source,"lyrics":!self.lyrics.is_empty(),"type":"state","o":opts,"weather":w,"audio":self.audio,"pad":self.pad,"media":self.media,"dark":dark,"selected":self.selected,"active":self.visible||self.views[SETTINGS].is_some()});
 
         if grid::slot(&self.state["o"]) != grid::slot(&data["o"]) {
             self.page = 0;
@@ -661,8 +678,11 @@ impl App {
             v.c.trim(true)
         }
         self.render(SETTINGS);
-        self.render(DETAIL);
-        self.render(TIMER);
+        for i in DETAIL..PANEL_COUNT {
+            if self.views[i].is_some() {
+                self.render(i);
+            }
+        }
         if let Some(v) = self.views[CAL].as_mut() {
             if position_changed {
                 v.shown = false
@@ -690,9 +710,10 @@ impl App {
         }
         let text = m["query"].as_str().unwrap_or("").to_owned();
         let custom = cmd == "search" && text.contains([',', '，']);
-        let opt = config::draft(&self.saved, m, cmd != "preview" && !custom)?;
+        let mut opt = config::draft(&self.saved, m, cmd != "preview" && !custom)?;
         match cmd {
             "save" => {
+                grid::clear_blank_countdown(&mut opt, &self.saved);
                 grid::validate_fields(&opt, &self.saved)?;
                 config::commit(&self.saved, &opt)?;
                 let source = coords(&self.saved) != coords(&opt)
@@ -775,11 +796,19 @@ impl App {
         let Some(title) = state.event_name.clone() else {
             return;
         };
-        let title = (!clear).then_some(if title.trim().is_empty() {
-            "倒数日"
-        } else {
-            title.trim()
-        });
+        let title = title.trim();
+        let removing = clear || title.is_empty();
+        if removing
+            && !state
+                .countdown
+                .as_ref()
+                .is_some_and(|(day, _)| *day == date)
+        {
+            state.event_name = None;
+            self.render(CAL);
+            return;
+        }
+        let title = (!removing).then_some(title);
         // Calendar actions persist independently of unsaved settings, just like rest days.
         let mut saved = self.saved.clone();
         grid::set_countdown(&mut saved, date, title);
@@ -794,7 +823,7 @@ impl App {
             grid::set_countdown(&mut v.form.draft, date, title);
         }
         self.views[CAL].as_mut().unwrap().form.calendar.event_name = None;
-        if !clear {
+        if !removing {
             self.reveal = "days".into();
         }
         self.update();
@@ -834,11 +863,7 @@ impl App {
         }
     }
     fn quick_setting(&mut self, i: usize, cmd: &str) {
-        let tools = if i == TIMER {
-            &mut self.timer_tools
-        } else {
-            &mut self.tools
-        };
+        let tools = &mut self.tools[i];
         let mut next = self.p.clone();
         if !tools.setting(&mut next, cmd) {
             return;
@@ -866,8 +891,30 @@ impl App {
             self.refresh(false);
         }
     }
-    fn sync_sound(&mut self) {
-        if self.tools.audio() || self.tools.active == "brightness" {
+    fn accept_lyrics(&mut self, id: u64, lines: lyrics::Lines, source: &'static str) {
+        if id != self.lyric_serial {
+            return;
+        }
+        if lines.is_empty() && self.lyric_misses < 2 {
+            self.lyric_retry =
+                Some(Instant::now() + Duration::from_secs([2, 6][self.lyric_misses]));
+            self.lyric_misses += 1;
+        }
+        if !lines.is_empty() {
+            self.lyric_cache
+                .push_front((self.lyric_track.clone(), lines.clone(), source));
+            self.lyric_cache.truncate(6);
+        }
+        self.lyrics = lines;
+        self.lyric_source = source;
+        self.state["lyrics"] = json!(!self.lyrics.is_empty());
+        self.state["lyricSource"] = json!(source);
+        self.render(DESK);
+        self.render(SETTINGS);
+        return;
+    }
+    fn sync_sound(&mut self, i: usize) {
+        if self.tools[i].audio() || self.tools[i].active == "brightness" {
             let v = self.component_samples();
             if v != self.state["samples"] {
                 self.state["samples"] = v;
@@ -909,7 +956,7 @@ impl App {
                 self.render(i);
             }
             "board:done" | "board:cancel" if i == BOARD => self.finish_board(cmd == "board:done"),
-            "pin" if i == CAL || i == TIMER || i == DETAIL && self.tools.can_pin() => {
+            "pin" if i == CAL || i >= DETAIL && self.tools[i].can_pin() => {
                 view.pinned = !view.pinned;
                 view.window.set_always_on_top(view.pinned);
                 self.render(i);
@@ -1006,45 +1053,34 @@ impl App {
                     self.update();
                 }
             }
-            "close" if matches!(i, ALERT | CAL | DETAIL | TIMER) => self.close(i),
-            "expand:timer" if i == DESK && grid::has(&self.p, "timer") => {
-                if self.views[TIMER].is_some() {
-                    self.close(TIMER)
-                } else {
-                    self.timer_tools.open("timer", &self.proxy);
-                    self.panel(TIMER, target);
-                }
-            }
+            "close" if matches!(i, ALERT | CAL) || i >= DETAIL => self.close(i),
             _ if i == DESK && cmd.starts_with("expand:") => {
                 let id = &cmd[7..];
-                if self.tools.active == id {
-                    self.close(DETAIL)
-                } else if grid::has(&self.p, id) {
-                    self.close(DETAIL);
-                    self.tools.open(id, &self.proxy);
-                    self.panel(DETAIL, target);
+                if grid::has(&self.p, id) && components::get(id).is_some() {
+                    let slot = detail(id);
+                    if self.views[slot].is_some() {
+                        self.close(slot)
+                    } else {
+                        self.tools[slot].open(id, &self.proxy);
+                        self.panel(slot, target);
+                    }
                 }
             }
-            "snip" | "record" if matches!(i, DESK | DETAIL) && grid::has(&self.p, "capture") => {
-                self.close(DETAIL);
+            "snip" | "record"
+                if (i == DESK || i == detail("capture")) && grid::has(&self.p, "capture") =>
+            {
+                self.close(detail("capture"));
                 capture::start(cmd == "record");
             }
-            "options" if i == TIMER => self.timer_tools.options = !self.timer_tools.options,
-            "options" if i == DETAIL => {
-                self.tools.options = !self.tools.options;
-            }
-            "clipSettings" if i == DETAIL => {
+            "options" if i >= DETAIL => self.tools[i].options = !self.tools[i].options,
+            "clipSettings" if i >= DETAIL => {
                 sources::open_settings(windows::core::w!("ms-settings:clipboard"))
             }
-            "displaySettings" if i == DETAIL => {
+            "displaySettings" if i >= DETAIL => {
                 sources::open_settings(windows::core::w!("ms-settings:display"))
             }
-            "more" if matches!(i, DETAIL | TIMER) => {
-                let id = if i == TIMER {
-                    "timer".into()
-                } else {
-                    self.tools.active.clone()
-                };
+            "more" if i >= DETAIL => {
+                let id = self.tools[i].active.clone();
                 self.close(i);
                 self.panel(SETTINGS, target);
                 if let Some(panel) = self.views[SETTINGS].as_mut() {
@@ -1059,13 +1095,37 @@ impl App {
                     }
                 }
             }
-            _ if matches!(i, DETAIL | TIMER)
-                && (cmd.starts_with("switch:") || cmd.starts_with("grid:")) =>
-            {
+            _ if i >= DETAIL && (cmd.starts_with("switch:") || cmd.starts_with("grid:")) => {
                 self.quick_setting(i, cmd)
             }
-            _ if i == TIMER => self.timer_tools.action(cmd, &self.proxy),
-            _ if i == DETAIL => self.tools.action(cmd, &self.proxy),
+
+            _ if i >= DETAIL => self.tools[i].action(cmd, &self.proxy),
+            _ if i == DESK && (cmd.starts_with("memo_check:") || cmd.starts_with("memo_open:")) => {
+                let mut args = cmd.split(':');
+                let check = args.next() == Some("memo_check");
+                let (Some(day), Some(index)) = (
+                    args.next().and_then(|d| d.parse().ok()),
+                    args.next().and_then(|n| n.parse().ok()),
+                ) else {
+                    return false;
+                };
+                if check && self.views[CAL].is_none() {
+                    let mut cal = calendar::Calendar::default();
+                    cal.load_local();
+                    cal.toggle(day, index);
+                } else {
+                    self.close(ALERT);
+                    self.panel(CAL, target);
+                    let f = &mut self.views[CAL].as_mut().unwrap().form;
+                    if check {
+                        f.calendar.toggle(day, index);
+                    } else {
+                        f.commit();
+                        f.calendar.open_note(day, index);
+                    }
+                    self.render(CAL);
+                }
+            }
             _ if i == DESK && cmd.starts_with("day:") => {
                 self.close(ALERT);
                 self.panel(CAL, target);
@@ -1212,14 +1272,9 @@ impl App {
                 self.update();
                 return false;
             }
-            WindowEvent::Focused(false) if matches!(i, DETAIL | TIMER) => {
+            WindowEvent::Focused(false) if i >= DETAIL => {
                 v.pressed.clear();
-                if i == DETAIL {
-                    self.tools.drag = None;
-                }
-                if !v.pinned {
-                    self.close(i);
-                }
+                self.tools[i].drag = None;
                 return false;
             }
             WindowEvent::Focused(false) if i == MENU => {
@@ -1293,14 +1348,13 @@ impl App {
                         self.render(i)
                     }
                     return false;
-                } else if i == DETAIL && v.pressed.starts_with("level:") {
+                } else if i >= DETAIL && v.pressed.starts_with("level:") {
                     if !desktop::held() {
-                        self.tools.drag = None;
+                        self.tools[i].drag = None;
                         v.pressed.clear();
                     } else if let Some(hit) = c.hits.iter().find(|h| h.cmd == v.pressed) {
-                        self.tools
-                            .slide(&v.pressed, (c.mouse.0 - hit.b[0]) / hit.b[2]);
-                        self.sync_sound();
+                        self.tools[i].slide(&v.pressed, (c.mouse.0 - hit.b[0]) / hit.b[2]);
+                        self.sync_sound(i);
                     }
                 } else if v.pressed == "component:Media:seek" {
                     if let Some(hit) = c.hits.iter().find(|hit| hit.cmd == "component:Media:seek") {
@@ -1340,11 +1394,7 @@ impl App {
                 self.render(i);
                 return false;
             }
-            WindowEvent::MouseWheel { delta, .. }
-                if i == DETAIL
-                    || i == CAL
-                    || (i == DESK && self.state["pages"].as_u64().unwrap_or(0) > 1) =>
-            {
+            WindowEvent::MouseWheel { delta, .. } if i >= DETAIL || i == CAL || i == DESK => {
                 let amount = match delta {
                     MouseScrollDelta::LineDelta(_, y) => {
                         calendar::detents(y, desktop::wheel_lines())
@@ -1352,10 +1402,26 @@ impl App {
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / c.dpi / 60.,
                     _ => 0.,
                 };
-                if i == DETAIL {
-                    cmd = self.tools.wheel(amount).into();
+                if i >= DETAIL {
+                    cmd = self.tools[i].wheel(amount).into();
                 } else if i == DESK {
-                    cmd = grid::wheel(&mut self.page_delta, amount).into();
+                    let limit = (self.state["memoTotal"].as_u64().unwrap_or(0) as usize)
+                        .saturating_sub(calendar::ROWS);
+                    if limit > 0 && c.hovered().is_some_and(|h| h.cmd.starts_with("memo_")) {
+                        let old = self.memo_offset;
+                        match grid::wheel(&mut self.memo_delta, amount) {
+                            "page:prev" => self.memo_offset = old.saturating_sub(1),
+                            "page:next" => self.memo_offset = (old + 1).min(limit),
+                            _ => {}
+                        }
+                        if old != self.memo_offset {
+                            self.update();
+                        }
+                        return false;
+                    }
+                    if self.state["pages"].as_u64().unwrap_or(0) > 1 {
+                        cmd = grid::wheel(&mut self.page_delta, amount).into();
+                    }
                 } else {
                     let edited = f.commit().is_some();
                     if f.calendar.wheel(amount) || edited {
@@ -1438,12 +1504,12 @@ impl App {
                         self.render(i);
                         return false;
                     }
-                    if i == DETAIL
+                    if i >= DETAIL
                         && name.starts_with("level:")
                         && let Some(h) = &hit
                     {
-                        self.tools.slide(name, (c.mouse.0 - h.b[0]) / h.b[2]);
-                        self.sync_sound();
+                        self.tools[i].slide(name, (c.mouse.0 - h.b[0]) / h.b[2]);
+                        self.sync_sound(i);
                         self.render(i);
                         return false;
                     }
@@ -1464,7 +1530,11 @@ impl App {
                         f.input(
                             &v.window,
                             k,
-                            hit.as_ref().unwrap().b,
+                            if k == "new_memo" || k == "memo" {
+                                [20., c.h - 46., c.w - 119., 32.]
+                            } else {
+                                hit.as_ref().unwrap().b
+                            },
                             if i == CAL { &c.font } else { UI },
                         )
                     }
@@ -1504,10 +1574,10 @@ impl App {
                             })
                         }
                     }
-                } else if i == DETAIL && v.pressed.starts_with("level:") {
+                } else if i >= DETAIL && v.pressed.starts_with("level:") {
                     v.pressed.clear();
-                    self.tools.release(&self.proxy);
-                    self.sync_sound();
+                    self.tools[i].release(&self.proxy);
+                    self.sync_sound(i);
                     self.render(i);
                     return false;
                 } else if i == BOARD && v.pressed.starts_with("arrange:") {
@@ -1639,20 +1709,27 @@ fn main() {
                 if time >= maintenance {
                     maintenance = time + Duration::from_secs(1);
 
-                    if app.timer_tools.tick(time) {
+                    app.tools[detail("clipboard")].refresh_history(&app.proxy);
+                    let light = detail("brightness");
+                    if grid::has(&app.p, "brightness")
+                        && (app.visible || app.views[light].is_some())
+                        && app.views[light]
+                            .as_ref()
+                            .is_none_or(|v| v.pressed.is_empty())
+                    {
+                        app.tools[light].poll_light(time, &app.proxy);
+                    }
+                    if app.tools[detail("timer")].tick(time) {
                         app.state["samples"] = app.component_samples();
                         if app.visible {
                             app.render(DESK)
                         }
-                        app.render(TIMER)
+                        app.render(detail("timer"))
                     }
                     let topology = desktop::screens();
                     let changed = app.screens != topology;
                     if changed {
-                        if app.tools.active == "brightness" {
-                            app.close(DETAIL);
-                        }
-                        app.tools.invalidate_screens();
+                        app.tools[light].invalidate_screens();
                         app.screens = topology;
                         if let Some(board) = app.views[BOARD].as_ref() {
                             let a = desktop::screen(&app.screens, &app.p).work;
@@ -1690,6 +1767,9 @@ fn main() {
                     let exposed = desktop::sync(app.desk());
                     if app.visible != exposed {
                         app.visible = exposed;
+                        if exposed {
+                            app.due.remove("media");
+                        }
                         app.hidden_since = if exposed { None } else { Some(time) };
                         app.due.remove("audio");
                         app.due.remove("pad");
@@ -1711,6 +1791,12 @@ fn main() {
                         v.c.trim(true)
                     }
                     app.refresh(false);
+                    if app.visible
+                        && app.lyric_retry.is_some_and(|t| time >= t)
+                        && app.media["playing"] == true
+                    {
+                        app.update();
+                    }
                     if app.visible
                         && grid::has(&app.p, "Media")
                         && app.media["playing"] == true
@@ -1809,16 +1895,17 @@ fn main() {
             }
             Event::UserEvent(msg) => {
                 match msg {
-                    Msg::AudioPanel(serial, v) => {
-                        if !app.tools.audio_reply(serial, v) {
+                    Msg::AudioPanel(i, serial, v) => {
+                        if !app.tools[i].audio_reply(serial, v) {
                             return;
                         }
-                        app.sync_sound();
-                        app.render(DETAIL);
+                        app.sync_sound(i);
+                        app.render(i);
                         return;
                     }
-                    Msg::Tool(clip, serial, v) => {
-                        app.tools.receive(clip, serial, v);
+                    Msg::Tool(clip, serial, v, images) => {
+                        app.tools[detail(if clip { "clipboard" } else { "brightness" })]
+                            .receive(clip, serial, v, images);
                     }
                     Msg::Samples(g, data) => {
                         if g != app.samples.generation {
@@ -1839,7 +1926,7 @@ fn main() {
                     }
                     Msg::Key(k) => {
                         if k == 27
-                            && let Some(index) = [TIMER, DETAIL].into_iter().find(|&idx| {
+                            && let Some(index) = (DETAIL..PANEL_COUNT).find(|&idx| {
                                 app.views[idx]
                                     .as_ref()
                                     .is_some_and(|v| v.window.is_focused())
@@ -1976,11 +2063,8 @@ fn main() {
                         return;
                     }
                     Msg::Lyrics(id, lines, source) => {
-                        if id != app.lyric_serial {
-                            return;
-                        }
-                        app.lyrics = lines;
-                        app.lyric_source = source;
+                        app.accept_lyrics(id, lines, source);
+                        return;
                     }
                     Msg::MediaChanged => {
                         if grid::has(&app.p, "Media") {
@@ -2023,6 +2107,13 @@ fn main() {
                         {
                             view.pressed.clear();
                             view.c.scrub = None;
+                        }
+                        if value["playing"] == true
+                            && app.media["playing"] != true
+                            && app.lyrics.is_empty()
+                            && app.lyric_misses > 0
+                        {
+                            app.lyric_track = V::Null;
                         }
                         app.media = value;
                         app.cover = cover;
@@ -2089,8 +2180,8 @@ fn timer_window_smoke() {
     app.state = json!({"o":app.p});
     app.panel(DESK, &events);
     app.action(DESK, "expand:timer", &events);
-    app.render(TIMER);
-    let panel = app.views[TIMER].as_mut().unwrap();
+    app.render(detail("timer"));
+    let panel = app.views[detail("timer")].as_mut().unwrap();
     assert!(panel.shown);
     for (x, cmd) in [
         (90., "drag"),
@@ -2104,29 +2195,124 @@ fn timer_window_smoke() {
     let h = hwnd(&panel.window);
     let top = || unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0 };
     assert!(!top());
-    app.action(TIMER, "pin", &events);
+    app.action(detail("timer"), "pin", &events);
     assert!(top());
-    app.action(TIMER, "toggle", &events);
-    app.input(TIMER, WindowEvent::Focused(false), &events);
+    app.action(detail("timer"), "toggle", &events);
+    app.input(detail("timer"), WindowEvent::Focused(false), &events);
     app.action(DESK, "expand:Pad", &events);
-    app.render(DETAIL);
-    assert!(app.views[DETAIL].is_some() && top());
-    let panel = app.views[TIMER].as_ref().unwrap();
+    app.render(detail("Pad"));
+    assert!(app.views[detail("Pad")].is_some() && top());
+    let panel = app.views[detail("timer")].as_ref().unwrap();
     let a = desktop::screen(&app.screens, &app.p).work;
     panel
         .window
         .set_outer_position(PhysicalPosition::new(a.left + 40, a.top + 40));
     let before = desktop::rect(&panel.window);
-    app.action(TIMER, "options", &events);
-    app.render(TIMER);
-    let after = desktop::rect(&app.views[TIMER].as_ref().unwrap().window);
+    app.action(detail("timer"), "options", &events);
+    app.render(detail("timer"));
+    let after = desktop::rect(&app.views[detail("timer")].as_ref().unwrap().window);
     assert_eq!((before.left, before.top), (after.left, after.top));
-    assert!(
-        app.timer_tools
-            .tick(Instant::now() + Duration::from_secs(1))
-    );
-    app.action(TIMER, "pin", &events);
+    assert!(app.tools[detail("timer")].tick(Instant::now() + Duration::from_secs(1)));
+    app.action(detail("timer"), "pin", &events);
     assert!(!top());
-    app.input(TIMER, WindowEvent::Focused(false), &events);
-    assert!(app.views[TIMER].is_none());
+    app.input(detail("timer"), WindowEvent::Focused(false), &events);
+
+    assert!(app.views[detail("timer")].is_some());
+    for id in ["clipboard", "brightness"] {
+        let i = detail(id);
+        app.tools[i].active = id.into();
+        app.panel(i, &events);
+        app.render(i);
+        let v = app.views[i].as_ref().unwrap();
+        assert_eq!(
+            v.c.hits.iter().filter(|h| h.cmd == "pin").count(),
+            usize::from(id == "clipboard")
+        );
+        assert!(!v.c.hits.iter().any(|h| h.cmd == "refresh"));
+        app.input(i, WindowEvent::Focused(false), &events);
+    }
+    assert_eq!(app.views[DETAIL..].iter().flatten().count(), 4);
+    app.close(detail("brightness"));
+    assert_eq!(app.views[DETAIL..].iter().flatten().count(), 3);
+}
+
+#[test]
+#[ignore = "uses a user-selected local file and desktop"]
+fn local_lyric_render() {
+    use tao::platform::run_return::EventLoopExtRunReturn;
+    let mut events = tao::event_loop::EventLoopBuilder::<Msg>::with_user_event()
+        .with_any_thread(true)
+        .build();
+    let mut p = config::defaults();
+    let title = std::env::var("DG_TEST_TITLE").unwrap();
+    let artist = std::env::var("DG_TEST_ARTIST").unwrap();
+    let dir = std::env::var("DESKGLIMPSE_TEST_MUSIC").unwrap();
+    let seconds: f64 = std::env::var("DG_TEST_SECONDS").unwrap().parse().unwrap();
+    p["Grid"]["sets"][0] = json!(["Media"]);
+    p["Lyrics"] = json!(true);
+    p["TwoLines"] = json!(true);
+    p["Motion"] = json!(false);
+    p["Scale"] = json!(105);
+    p["MusicDir"] = json!(dir);
+    let mut app = App::new(
+        events.create_proxy(),
+        p,
+        Weather::default(),
+        Default::default(),
+    );
+    app.panel(DESK, &events);
+    let song = json!({"title":title,"artist":artist,"playing":false,"source":"local","timeline":{"position":100000000,"updated":0,"duration":(seconds*1e7) as i64}});
+    app.media = song.clone();
+    app.update();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    events.run_return(|event, _, control| {
+        if let Event::UserEvent(Msg::Lyrics(id, lines, source)) = event {
+            app.accept_lyrics(id, lines, source);
+        }
+        *control = if !app.lyrics.is_empty() || Instant::now() >= deadline {
+            ControlFlow::Exit
+        } else {
+            ControlFlow::WaitUntil(deadline)
+        };
+    });
+    assert!(!app.lyrics.is_empty(), "async lookup failed");
+    println!("source={}, rows={}", app.lyric_source, app.lyrics.len());
+    assert!(app.views[DESK].as_ref().unwrap().c.lyric_pixels() > 15);
+    let mut positions = vec![10000, 60000, 137000, 170000, 225000];
+    if std::env::var_os("DG_TEST_BILINGUAL").is_some() {
+        let rows = &app.lyrics;
+        let pairs = rows.iter().filter(|row| row.translation.is_some()).count();
+        println!("paired={pairs}");
+        for ms in [59497, 60000, 61163, 61164] {
+            let row = &rows[lyrics::current(rows, ms).unwrap()];
+            assert_eq!(row.start, if ms < 61164 { 59497 } else { 61164 });
+            assert!(!row.cues.is_empty() && row.text.chars().any(|c| c.is_ascii_alphabetic()));
+            assert!(
+                row.translation
+                    .as_ref()
+                    .unwrap()
+                    .text
+                    .chars()
+                    .any(|c| ('一'..='龥').contains(&c))
+            );
+        }
+        positions = vec![59497, 60000, 61163, 61164, 137000, 225000];
+    }
+    for ms in positions {
+        app.media = V::Null;
+        app.update();
+        assert!(app.lyrics.is_empty());
+        app.media = song.clone();
+        app.media["timeline"]["position"] = json!(ms as i64 * 10000);
+        app.update();
+        assert!(!app.lyrics.is_empty());
+        let panel = app.views[DESK].as_ref().unwrap();
+        let count = panel.c.lyric_pixels();
+        app.lyrics = Default::default();
+        app.render(DESK);
+        let blank = app.views[DESK].as_ref().unwrap().c.lyric_pixels();
+        assert!(count > blank + 15, "same as blank at {ms}");
+        assert!(count > 15, "no visible lyrics at {ms}: {count}");
+        println!("ms={ms}, pixels={count}");
+    }
 }

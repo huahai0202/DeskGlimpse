@@ -181,6 +181,61 @@ struct Slide {
     shown: f64,
     start: Instant,
 }
+#[derive(Clone, Debug, PartialEq)]
+struct Memo {
+    text: String,
+    done: bool,
+}
+type Notes = BTreeMap<NaiveDate, Vec<Memo>>;
+pub const ROWS: usize = 5;
+
+fn decode_day(value: &crate::V) -> Option<Vec<Memo>> {
+    if let Some(text) = value.as_str() {
+        return Some(vec![Memo {
+            text: text.into(),
+            done: false,
+        }]);
+    }
+    value
+        .as_array()?
+        .iter()
+        .map(|v| {
+            Some(Memo {
+                text: v["text"].as_str()?.into(),
+                done: v["done"].as_bool()?,
+            })
+        })
+        .collect()
+}
+pub fn valid_day(v: &crate::V) -> bool {
+    decode_day(v).is_some()
+}
+fn decode_notes(raw: &[u8]) -> Option<Notes> {
+    let data: crate::V = serde_json::from_slice(raw).ok()?;
+    data.as_object()?
+        .iter()
+        .map(|(date, v)| Some((date.parse().ok()?, decode_day(v)?)))
+        .collect()
+}
+fn encode_notes(notes: &Notes) -> Vec<u8> {
+    let map: BTreeMap<_, _> = notes
+        .iter()
+        .map(|(date, items)| {
+            let v = if items.len() == 1 && !items[0].done {
+                serde_json::json!(items[0].text)
+            } else {
+                crate::V::Array(
+                    items
+                        .iter()
+                        .map(|n| serde_json::json!({"text":n.text,"done":n.done}))
+                        .collect(),
+                )
+            };
+            (date.to_string(), v)
+        })
+        .collect();
+    serde_json::to_vec(&map).unwrap()
+}
 #[derive(Default)]
 pub struct Calendar {
     pub picking: bool,
@@ -193,8 +248,10 @@ pub struct Calendar {
     selected: Option<NaiveDate>,
     rest: RestDays,
     rest_failed: bool,
-    editing: Option<NaiveDate>,
-    memos: BTreeMap<NaiveDate, String>,
+    editing: Option<(NaiveDate, usize)>,
+    memo_index: usize,
+    memos: Notes,
+    unreadable: bool,
     failed: bool,
     year: Option<i32>,
     delta: f32,
@@ -204,36 +261,42 @@ thread_local! {
     // The desktop can show notes before the calendar window has ever been opened.
     static RECENT: std::cell::RefCell<Option<(NaiveDate, crate::V)>> = const { std::cell::RefCell::new(None) };
 }
-pub fn recent() -> crate::V {
+pub fn recent(offset: &mut usize) -> (crate::V, usize) {
     let today = Local::now().date_naive();
     RECENT.with_borrow_mut(|cache| {
-        if let Some((day, rows)) = cache
-            && *day == today
-        {
-            return rows.clone();
+        if cache.as_ref().is_none_or(|(day, _)| *day != today) {
+            let mut cal = Calendar::default();
+            cal.load_memos();
+            *cache = Some((today, cal.all_rows(today)));
         }
-        let mut cal = Calendar::default();
-        cal.load_memos();
-        let rows = cal.upcoming(today);
-        *cache = Some((today, rows.clone()));
-        rows
+        let rows = cache.as_ref().unwrap().1.as_array().unwrap();
+        *offset = (*offset).min(rows.len().saturating_sub(ROWS));
+        (
+            crate::V::Array(rows.iter().skip(*offset).take(ROWS).cloned().collect()),
+            rows.len(),
+        )
     })
 }
 impl Calendar {
-    fn upcoming(&self, today: NaiveDate) -> crate::V {
-        self.memos
-            .range(today..today + Duration::days(7))
-            .filter(|(_, text)| !text.trim().is_empty())
-            .map(|(day, text)| {
-                let label = match (*day - today).num_days() {
-                    0 => "今天".to_string(),
-                    1 => "明天".to_string(),
-                    _ => format!("{}/{}", day.month(), day.day()),
-                };
-                serde_json::json!({"date":day.to_string(),"label":label,"text":text})
-            })
-            .collect::<Vec<_>>()
-            .into()
+    fn all_rows(&self, today: NaiveDate) -> crate::V {
+        let mut rows = Vec::new();
+        for (day, items) in self
+            .memos
+            .range(today..)
+            .chain(self.memos.range(..today).rev())
+        {
+            let label = match (*day - today).num_days() {
+                0 => "今天".into(),
+                1 => "明天".into(),
+                -1 => "昨天".into(),
+                _ if day.year() != today.year() => day.format("%y/%-m/%-d").to_string(),
+                _ => format!("{}/{}", day.month(), day.day()),
+            };
+            for (index, n) in items.iter().enumerate() {
+                rows.push(serde_json::json!({"date":day.to_string(),"index":index,"label":label,"text":n.text,"done":n.done}));
+            }
+        }
+        crate::V::Array(rows)
     }
     pub fn load_local(&mut self) {
         if let Ok(raw) = crate::config::key().and_then(|k| k.get_raw_value(REST_KEY)) {
@@ -242,21 +305,31 @@ impl Calendar {
         self.load_memos();
     }
     fn load_memos(&mut self) {
-        if let Ok(raw) = crate::config::key().and_then(|k| k.get_raw_value(MEMOS))
-            && let Ok(items) = serde_json::from_slice::<BTreeMap<String, String>>(&raw.bytes)
-        {
-            self.memos = items
-                .into_iter()
-                .filter_map(|(date, text)| Some((date.parse().ok()?, text)))
-                .collect();
+        match crate::config::key().and_then(|k| k.get_raw_value(MEMOS)) {
+            Ok(raw) => {
+                if let Some(mut notes) = decode_notes(&raw.bytes) {
+                    notes.retain(|_, items| !items.is_empty());
+                    self.memos = notes;
+                } else {
+                    self.unreadable = true
+                }
+            }
+            Err(e) => self.unreadable = e.kind() != std::io::ErrorKind::NotFound,
         }
+        self.failed = self.unreadable;
+    }
+    fn note(&self, d: NaiveDate) -> Option<&Memo> {
+        self.memos.get(&d)?.get(self.memo_index)
     }
     pub fn chosen(&self) -> Option<(NaiveDate, String)> {
         if self.year.is_some() {
             return None;
         }
         let date = self.focused_day(Local::now().date_naive())?;
-        Some((date, self.memos.get(&date).cloned().unwrap_or_default()))
+        Some((
+            date,
+            self.note(date).map(|n| n.text.clone()).unwrap_or_default(),
+        ))
     }
     pub fn jump(&mut self, date: NaiveDate, picking: bool) {
         self.event_name = None;
@@ -265,26 +338,80 @@ impl Calendar {
         self.select(date, today);
         self.slide = None;
     }
-    pub fn begin_memo(&mut self) -> String {
+    pub fn begin_memo(&mut self, add: bool) -> String {
         let Some(d) = self.focused_day(Local::now().date_naive()) else {
-            self.editing = None;
             return String::new();
         };
-        self.editing = Some(d);
-        self.memos.get(&d).cloned().unwrap_or_default()
+        let index = if add {
+            self.memos.get(&d).map_or(0, Vec::len)
+        } else {
+            self.memo_index
+        };
+        self.editing = Some((d, index));
+        if add {
+            String::new()
+        } else {
+            self.note(d).map(|n| n.text.clone()).unwrap_or_default()
+        }
     }
-    pub fn save_memo(&mut self, text: &str) {
-        let Some(d) = self.editing.take() else { return };
-        if text.is_empty() {
+    fn change_note(&mut self, d: NaiveDate, index: usize, text: Option<&str>) -> bool {
+        let mut items = self.memos.get(&d).cloned().unwrap_or_default();
+        match text {
+            Some("") if index < items.len() => {
+                items.remove(index);
+            }
+            Some("") => return false,
+            Some(t) if index == items.len() => items.push(Memo {
+                text: t.into(),
+                done: false,
+            }),
+            Some(t) if index < items.len() => items[index].text = t.into(),
+            None if index < items.len() => items[index].done = !items[index].done,
+            _ => return false,
+        }
+        if self.focused_day(Local::now().date_naive()) == Some(d) {
+            self.memo_index = index.min(items.len().saturating_sub(1));
+        }
+        if items.is_empty() {
             self.memos.remove(&d);
         } else {
-            self.memos.insert(d, text.into());
+            self.memos.insert(d, items);
         }
-        let map: BTreeMap<_, _> = self.memos.iter().map(|(d, n)| (d.to_string(), n)).collect();
-        self.failed = crate::config::binary(MEMOS, serde_json::to_vec(&map).unwrap()).is_err();
-        if !self.failed {
+        true
+    }
+    fn persist(&mut self, d: NaiveDate, index: usize, text: Option<&str>) {
+        if self.unreadable {
+            return;
+        }
+        let old = self.memos.get(&d).cloned();
+        let previous = self.memo_index;
+        if !self.change_note(d, index, text) {
+            return;
+        }
+        self.failed = crate::config::binary(MEMOS, encode_notes(&self.memos)).is_err();
+        if self.failed {
+            self.memo_index = previous;
+            if let Some(items) = old {
+                self.memos.insert(d, items);
+            } else {
+                self.memos.remove(&d);
+            }
+        } else {
             RECENT.set(None);
         }
+    }
+    pub fn save_memo(&mut self, text: &str) {
+        if let Some((d, i)) = self.editing.take() {
+            self.persist(d, i, Some(text.trim()))
+        }
+    }
+    pub fn toggle(&mut self, d: NaiveDate, index: usize) {
+        self.persist(d, index, None)
+    }
+    pub fn open_note(&mut self, d: NaiveDate, index: usize) {
+        self.jump(d, false);
+        self.year = None;
+        self.memo_index = index.min(self.memos.get(&d).map_or(0, Vec::len).saturating_sub(1));
     }
     fn month_has_memo(&self, ix: i32) -> bool {
         self.memos
@@ -328,6 +455,7 @@ impl Calendar {
         self.selected = (d != today).then_some(d);
     }
     fn browse(&mut self, ix: i32, today: NaiveDate) {
+        self.memo_index = 0;
         let old = self.visible_month(today);
         self.rest_failed = false;
         self.slide = if self.year.is_none() && old != ix {
@@ -398,6 +526,15 @@ impl Calendar {
         match cmd {
             "back" | "forward" => {
                 self.step(if cmd == "back" { -1 } else { 1 }, today);
+            }
+            "same_prev" | "same_next" => {
+                if let Some(d) = self.focused_day(today)
+                    && let Some(items) = self.memos.get(&d)
+                {
+                    let n = items.len();
+                    self.memo_index =
+                        (self.memo_index + if cmd == "same_next" { 1 } else { n - 1 }) % n;
+                }
             }
             "memo_prev" | "memo_next" => {
                 let next = cmd == "memo_next";
@@ -696,7 +833,9 @@ pub fn draw(
         c.input_surface(b);
         c.song_text(
             [29., h - 57., w - 198., 34.],
-            if title.is_empty() {
+            if title.is_empty() && active {
+                "留空保存即移除"
+            } else if title.is_empty() {
                 "倒数日名称"
             } else {
                 title
@@ -723,7 +862,11 @@ pub fn draw(
             .take_while(|d| d.month() == page.month())
             .filter(|d| state.rest.is_rest(*d))
             .count();
-        let notes = state.memos.range(page..date(end + 1, 1)).count();
+        let notes = state
+            .memos
+            .range(page..date(end + 1, 1))
+            .map(|(_, v)| v.len())
+            .sum::<usize>();
         c.fill([20., h - 110., w - 40., 1.], 0., LINE);
         c.text(
             [20., h - 102., w - 40., 32.],
@@ -749,8 +892,52 @@ pub fn draw(
         .filter(|(d, _)| *d == selected)
         .map(|(_, title)| title.as_str());
     details(c, selected, today, h, &state.rest, state.rest_failed, event);
-    let b = [20., h - 46., w - 119., 32.];
-    let note = state.memos.get(&selected);
+    let note = state.note(selected);
+    let count = state.memos.get(&selected).map_or(0, Vec::len);
+    let mut right = w - 99.;
+    if count > 0 {
+        right -= 32.;
+        let add = [right, h - 46., 32., 32.];
+        c.fill(
+            add,
+            8.,
+            if inside(add, c.mouse) {
+                0x35a8d9ff
+            } else {
+                0x18a8d9ff
+            },
+        );
+        c.text(add, "＋", 17., ACC, true, 0);
+        c.tip(add, "edit:new_memo", "添加同日备忘");
+        right -= 5.;
+    }
+    if count > 1 {
+        right -= 82.;
+        for (dx, cmd, text) in [(0., "same_prev", "‹"), (59., "same_next", "›")] {
+            let b = [right + dx, h - 46., 23., 32.];
+            c.fill(
+                b,
+                7.,
+                if inside(b, c.mouse) {
+                    0x35a8d9ff
+                } else {
+                    0x18a8d9ff
+                },
+            );
+            c.text(b, text, 17., ACC, true, 0);
+            c.tip(b, cmd, "切换当日备忘");
+        }
+        c.text(
+            [right + 22., h - 46., 38., 32.],
+            &format!("{}/{}", state.memo_index + 1, count),
+            11.,
+            MUTED,
+            false,
+            0,
+        );
+        right -= 4.;
+    }
+    let b = [20., h - 46., right - 20., 32.];
     if note.is_some() {
         c.boxed(
             b,
@@ -768,17 +955,17 @@ pub fn draw(
     }
     let inset = if note.is_some() { 16. } else { 10. };
     let label = if state.failed {
-        "保存失败，点击重试".into()
-    } else if let Some(n) = note {
-        if n.chars().count() > 19 {
-            format!("{}…", n.chars().take(18).collect::<String>())
+        if state.unreadable {
+            "备忘数据读取失败".into()
         } else {
-            n.clone()
+            "保存失败，点击重试".into()
         }
+    } else if let Some(n) = note {
+        format!("{}{}", if n.done { "✓ " } else { "" }, n.text)
     } else {
         "+  添加当日备忘".to_owned()
     };
-    c.text(
+    c.song_text(
         [b[0] + inset, b[1], b[2] - inset - 9., b[3]],
         &label,
         12.,
@@ -790,7 +977,6 @@ pub fn draw(
             ACC
         },
         false,
-        -1,
     );
     c.hit(b, "edit:memo");
 }
@@ -1035,12 +1221,12 @@ fn memo_marker_across_years() {
     let jan = 2027 * 12;
     let d = date(jan, 1);
     assert!(default_rest(d));
-    cal.memos.insert(d, "备忘".into());
+    cal.change_note(d, 0, Some("备忘"));
     assert!(!cal.month_has_memo(jan - 1));
     assert!(cal.month_has_memo(jan));
     cal.memos.remove(&d);
     assert!(!cal.month_has_memo(jan));
-    cal.memos.insert(date(jan, 31), "月底".into());
+    cal.change_note(date(jan, 31), 0, Some("月底"));
     assert!(cal.month_has_memo(jan));
     assert!(!cal.month_has_memo(jan + 1));
 }
@@ -1093,40 +1279,64 @@ fn scroll_units() {
     }
 }
 #[test]
-fn desktop_memos_roll_over() {
+fn all_dates_and_multiple_notes() {
     let mut cal = Calendar::default();
     let d = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
-    for offset in -1..=7 {
-        cal.memos
-            .insert(d + Duration::days(offset), offset.to_string());
-    }
-    let rows = cal.upcoming(d);
-    assert_eq!(rows.as_array().unwrap().len(), 7);
-    assert_eq!(rows[0]["label"], "今天");
-    assert_eq!(rows[1]["label"], "明天");
-    assert_eq!(rows[1]["date"], "2027-01-01");
-    assert_eq!(rows[6]["text"], "6");
-    cal.memos.retain(|day, _| *day >= d + Duration::days(6));
-    assert_eq!(cal.upcoming(d).as_array().unwrap().len(), 1);
+    cal.memos = decode_notes(br#"{"2026-12-31":"old"}"#).unwrap();
+    assert!(cal.change_note(d, 1, Some("second")));
+    assert!(cal.change_note(d, 1, None));
+    assert!(cal.change_note(d, 1, Some("edited")));
+    assert!(cal.change_note(d + Duration::days(80), 0, Some("later")));
+    assert!(cal.change_note(d - Duration::days(90), 0, Some("past")));
     assert_eq!(
-        cal.upcoming(d + Duration::days(1))
-            .as_array()
-            .unwrap()
-            .len(),
-        2
+        decode_notes(&encode_notes(&cal.memos)),
+        Some(cal.memos.clone())
     );
-    assert_eq!(cal.upcoming(d + Duration::days(8)), serde_json::json!([]));
+    let rows = cal.all_rows(d);
+    assert_eq!(rows.as_array().unwrap().len(), 4);
+    assert_eq!(rows[0]["label"], "今天");
+    assert_eq!(rows[1]["done"], true);
+    assert_eq!(rows[2]["text"], "later");
+    assert_eq!(rows[3]["text"], "past");
+    cal.change_note(d, 0, Some(""));
+    assert_eq!(cal.memos[&d][0].text, "edited");
+    cal.change_note(d, 0, None);
+    assert!(!cal.memos[&d][0].done);
+    cal.change_note(d, 0, Some(""));
+    assert!(!cal.memos.contains_key(&d));
+}
+#[test]
+fn browse_notes_window_and_day() {
+    let today = Local::now().date_naive();
+    let mut cal = Calendar::default();
+    for i in 0..8 {
+        assert!(cal.change_note(today, i, Some(&i.to_string())));
+    }
+    cal.open_note(today, 0);
+    cal.action("same_prev");
+    assert_eq!(cal.begin_memo(false), "7");
+    cal.action("same_next");
+    assert_eq!(cal.begin_memo(false), "0");
+    assert_eq!(cal.begin_memo(true), "");
+    assert_eq!(cal.editing, Some((today, 8)));
+    RECENT.set(Some((today, cal.all_rows(today))));
+    let mut offset = 100;
+    let (rows, n) = recent(&mut offset);
+    assert_eq!((offset, n), (3, 8));
+    assert_eq!(rows.as_array().unwrap().len(), 5);
+    assert_eq!(rows[4]["text"], "7");
+    RECENT.set(None);
 }
 #[test]
 fn memo_navigation() {
     let mut state = Calendar::default();
     let d = Local::now().date_naive();
-    state.memos.insert(d, "今天".into());
-    state.memos.insert(d + Duration::days(3), "提醒".into());
+    state.change_note(d, 0, Some("今天"));
+    state.change_note(d + Duration::days(3), 0, Some("提醒"));
     state.action("memo_next");
-    assert_eq!(state.begin_memo(), "提醒");
+    assert_eq!(state.begin_memo(false), "提醒");
     state.action("memo_prev");
-    assert_eq!(state.begin_memo(), "今天");
+    assert_eq!(state.begin_memo(false), "今天");
     assert!(state.adjacent(d, false).is_none());
 }
 #[test]
@@ -1188,13 +1398,13 @@ fn override_rest_days() {
 fn picker_preserves_memo_and_date() {
     let mut c = Calendar::default();
     let target = Local::now().date_naive() + Duration::days(65);
-    c.memos.insert(target, "旅行".into());
+    c.change_note(target, 0, Some("旅行"));
     c.jump(target, true);
     assert_eq!(c.chosen(), Some((target, "旅行".into())));
     c.action("forward");
     assert!(c.chosen().is_none());
     c.jump(target, false);
-    assert_eq!(c.begin_memo(), "旅行");
+    assert_eq!(c.begin_memo(false), "旅行");
     assert!(!c.picking);
 }
 #[test]

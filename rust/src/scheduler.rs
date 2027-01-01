@@ -76,6 +76,7 @@ impl App {
         let p = &self.saved;
         if force {
             self.lyric_track = V::Null;
+            self.lyric_cache.clear();
             self.due.remove("audio");
             self.due.remove("media");
             self.due.remove("pad");

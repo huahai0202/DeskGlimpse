@@ -44,7 +44,7 @@ fn usable(name: &str, b: &[u8]) -> bool {
         map.iter().all(|(date, v)| {
             date.parse::<chrono::NaiveDate>().is_ok()
                 && match name {
-                    "CalendarMemosV1" => v.is_string(),
+                    "CalendarMemosV1" => crate::calendar::valid_day(v),
                     "CalendarRestOverridesV1" => v.is_boolean(),
                     _ => false,
                 }

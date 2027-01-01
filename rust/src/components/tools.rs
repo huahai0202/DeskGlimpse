@@ -136,8 +136,11 @@ pub struct Tools {
     audio_worker: Option<std::sync::mpsc::Sender<String>>,
     lights: V,
     clips: V,
+    images: crate::clip_history::Images,
+    clip_sequence: u32,
     generation: u64,
     light_job: bool,
+    last_light: Option<Instant>,
     clip_job: bool,
     page: usize,
     wheel_delta: f32,
@@ -146,9 +149,10 @@ pub struct Tools {
 impl Tools {
     pub fn invalidate_screens(&mut self) {
         self.lights = V::Null;
+        self.last_light = None;
     }
     pub fn can_pin(&self) -> bool {
-        self.audio() || matches!(self.active.as_str(), "timer" | "brightness" | "Pad")
+        self.audio() || matches!(self.active.as_str(), "timer" | "clipboard" | "Pad")
     }
     pub fn audio(&self) -> bool {
         matches!(self.active.as_str(), "Audio" | "volume" | "mic")
@@ -165,6 +169,7 @@ impl Tools {
         self.audio_worker = Some(sender);
         let tx = proxy.clone();
         let g = self.generation;
+        let slot = crate::detail(&self.active);
         std::thread::spawn(move || {
             let mut command = String::new();
             let mut last = None;
@@ -172,7 +177,7 @@ impl Tools {
                 let v = crate::sound::panel_state(&command);
                 if last.as_ref() != Some(&v) || !command.is_empty() {
                     last = Some(v.clone());
-                    if tx.send_event(Msg::AudioPanel(g, v)).is_err() {
+                    if tx.send_event(Msg::AudioPanel(slot, g, v)).is_err() {
                         break;
                     }
                 }
@@ -199,11 +204,23 @@ impl Tools {
         self.error = false;
         self.active.clear();
         self.clips = V::Null;
+        self.images.clear();
         self.clip_job = false;
         self.generation += 1;
         self.page = 0;
         self.wheel_delta = 0.;
         self.drag = None;
+    }
+    pub fn poll_light(&mut self, now: Instant, proxy: &Proxy) {
+        let interval = if self.active == "brightness" { 4 } else { 30 };
+        if self.drag.is_none()
+            && !self.light_job
+            && self
+                .last_light
+                .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(interval))
+        {
+            self.query("brightness", None, proxy);
+        }
     }
     pub fn sync(&mut self, p: &V, proxy: &Proxy) {
         if grid::has(p, "brightness") && self.lights.is_null() {
@@ -224,6 +241,14 @@ impl Tools {
             self.query(id, None, proxy)
         }
     }
+    pub fn refresh_history(&mut self, proxy: &Proxy) {
+        if self.active == "clipboard"
+            && !self.clip_job
+            && self.clip_sequence != crate::clip_history::sequence()
+        {
+            self.query("clipboard", None, proxy);
+        }
+    }
     fn query(&mut self, id: &str, request: Option<(String, u32)>, proxy: &Proxy) {
         let clip = id == "clipboard";
         let flag = if clip {
@@ -235,24 +260,37 @@ impl Tools {
             return;
         }
         *flag = true;
+        if !clip {
+            self.last_light = Some(Instant::now());
+        }
+        if clip {
+            self.clip_sequence = crate::clip_history::sequence();
+        }
         let serial = self.generation;
         let tx = proxy.clone();
         std::thread::spawn(move || {
             let job = request.as_ref().map(|(key, n)| (key.as_str(), *n));
-            let data = if clip {
+            let (data, images) = if clip {
                 crate::clip_history::read(job.map(|(key, _)| key))
             } else {
-                crate::brightness::scan(job)
+                (crate::brightness::scan(job), Default::default())
             };
-            let _ = tx.send_event(Msg::Tool(clip, serial, data));
+            let _ = tx.send_event(Msg::Tool(clip, serial, data, images));
         });
     }
-    pub fn receive(&mut self, clip: bool, serial: u64, data: V) {
+    pub fn receive(
+        &mut self,
+        clip: bool,
+        serial: u64,
+        data: V,
+        images: crate::clip_history::Images,
+    ) {
         if clip {
             if serial != self.generation || self.active != "clipboard" {
                 return;
             }
             self.clips = data;
+            self.images = images;
             self.clip_job = false
         } else {
             self.light_job = false;
@@ -329,7 +367,6 @@ impl Tools {
             return;
         }
         match cmd {
-            "refresh" => self.query(&id, None, proxy),
             "prev" => self.page = self.page.saturating_sub(1),
             "next" => self.page = (self.page + 1).min(self.pages() - 1),
             _ => {
@@ -384,7 +421,7 @@ impl Tools {
                 }
             }
         }
-        if grid::has(p, "brightness") {
+        if !self.audio() && grid::has(p, "brightness") {
             let rows = self.lights["rows"]
                 .as_array()
                 .map_or(&[][..], |a| a.as_slice());
@@ -522,12 +559,9 @@ impl Tools {
         } else {
             (&self.lights, self.light_job)
         };
-        if !busy {
-            icon(c, w - 119., "refresh", '\u{e72c}')
-        }
         c.song_text(
             [18., 58., w - 36., 24.],
-            if busy {
+            if busy && (clip || count == 0) {
                 "正在同步…"
             } else {
                 s(&data["note"])
@@ -568,14 +602,25 @@ impl Tools {
                 },
             );
             if clip {
-                c.icon([26., y + 11., 15., 15.], '\u{e8c8}', ACC);
-                c.song_text(
-                    [51., y, w - 130., line - 5.],
-                    s(&r["name"]),
-                    13.,
-                    WHITE,
-                    false,
-                );
+                if let Some(image) = self.images.get(s(&r["id"])) {
+                    c.thumbnail([21., y + 3., 117., line - 12.], image);
+                    c.song_text(
+                        [149., y, w - 228., line - 5.],
+                        s(&r["name"]),
+                        12.,
+                        MUTED,
+                        false,
+                    );
+                } else {
+                    c.icon([26., y + 11., 15., 15.], '\u{e8c8}', ACC);
+                    c.song_text(
+                        [51., y, w - 130., line - 5.],
+                        s(&r["name"]),
+                        13.,
+                        WHITE,
+                        false,
+                    );
+                }
                 c.text([w - 76., y, 48., line - 5.], "复制", 12., ACC, true, 1);
                 if !busy {
                     c.hit(b, format!("copy:{i}"))
@@ -982,11 +1027,21 @@ fn closing_panel_discards_history_and_late_replies() {
         active: "clipboard".into(),
         ..Default::default()
     };
-    tools.receive(true, 0, json!({"rows":[{"name":"demo","id":"test"}]}));
+    tools.receive(
+        true,
+        0,
+        json!({"rows":[{"name":"demo","id":"test"}]}),
+        Default::default(),
+    );
     assert_eq!(tools.rows().len(), 1);
     tools.close();
     tools.active = "clipboard".into();
-    tools.receive(true, 0, json!({"rows":[{"name":"old"}]}));
+    tools.receive(
+        true,
+        0,
+        json!({"rows":[{"name":"old"}]}),
+        Default::default(),
+    );
     assert!(tools.rows().is_empty());
 }
 #[test]
@@ -1088,11 +1143,11 @@ fn clipboard_wheel_stops_at_ends() {
 #[test]
 fn pin_only_long_lived_tools() {
     let mut tools = Tools::default();
-    for id in ["timer", "brightness", "Pad", "volume", "mic", "Audio"] {
+    for id in ["timer", "clipboard", "Pad", "volume", "mic", "Audio"] {
         tools.active = id.into();
         assert!(tools.can_pin());
     }
-    for id in ["clipboard", "capture", "Weather", "Media"] {
+    for id in ["brightness", "capture", "Weather", "Media"] {
         tools.active = id.into();
         assert!(!tools.can_pin());
     }

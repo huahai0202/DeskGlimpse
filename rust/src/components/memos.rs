@@ -9,7 +9,7 @@ pub(super) fn height(data: &V) -> f32 {
     if n == 0 && crate::grid::ids(&data["o"]).len() > 1 && data["organize"] != true {
         0.
     } else {
-        MEMO_ROW * n.max(1) as f32
+        MEMO_ROW * n.clamp(1, crate::calendar::ROWS) as f32
     }
 }
 pub(super) fn draw(
@@ -23,14 +23,15 @@ pub(super) fn draw(
     }: super::View,
 ) {
     if list(&data["memos"]).is_empty() {
-        c.text([0., 0., w, h], "暂无近期备忘", 13., col, false, 0);
+        c.text([0., 0., w, h], "暂无备忘", 13., col, false, 0);
         c.hit([0., 0., w, h], "calendar");
         return;
     }
     let mut y = 0.;
     let dark = col == INK;
     let accent = if dark { 0xff075989 } else { ACC };
-    for row in list(&data["memos"]) {
+    let right = w;
+    for row in list(&data["memos"]).iter().take(crate::calendar::ROWS) {
         let b = [0., y, w, MEMO_ROW];
         let [ox, oy, z] = c.tr;
         let hover = inside([ox, oy + y * z, w * z, MEMO_ROW * z], c.mouse);
@@ -46,19 +47,52 @@ pub(super) fn draw(
         let text = s(&row["text"]);
         let label = s(&row["label"]);
         let date = s(&row["date"]);
-        c.hit(b, format!("day:{date}"));
+        let index = row["index"].as_u64().unwrap_or(0);
+        let done = row["done"] == true;
+        c.hit(b, format!("memo_open:{date}:{index}"));
+        let check = [0., y, 24., MEMO_ROW];
+        c.boxed(
+            [3., y + 8., 16., 16.],
+            5.,
+            if done { accent } else { 0x10ffffff },
+            accent,
+        );
+        if done {
+            c.icon(
+                [4., y + 9., 14., 14.],
+                '\u{e73e}',
+                if dark { WHITE } else { INK },
+            );
+        }
+        c.hit(check, format!("memo_check:{date}:{index}"));
         if label == "今天" {
             c.fill(
-                [1., y + 7., 46., 20.],
+                [26., y + 6., 46., 20.],
                 6.,
                 if dark { 0x24005694 } else { 0x305bc6ff },
             );
         }
-        c.text([1., y, 46., MEMO_ROW], label, 12., accent, true, 0);
-        c.song_text([54., y, w - 70., MEMO_ROW], text, 13., col, false);
-        if hover {
-            c.icon([w - 15., y + 10., 14., 12.], '\u{e76c}', accent);
-        }
+        let label_width = if label.len() > 6 { 56. } else { 46. };
+        c.text(
+            [26., y, label_width, MEMO_ROW],
+            label,
+            if label_width > 46. { 11. } else { 12. },
+            accent,
+            true,
+            0,
+        );
+        let left = label_width + 31.;
+        c.song_text(
+            [left, y, (right - left - 2.).max(1.), MEMO_ROW],
+            text,
+            13.,
+            if done {
+                (col & 0xffffff) | 0x99000000
+            } else {
+                col
+            },
+            false,
+        );
         y += MEMO_ROW;
     }
 }

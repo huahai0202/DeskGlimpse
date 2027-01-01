@@ -739,8 +739,8 @@ fn run(mut p: V, proxy: Proxy, mut generation: u64, rx: mpsc::Receiver<Request>)
                     if !pending.contains(k) {
                         let request = if !action.is_empty() {
                             components::codex::action(&mut vals[k], action)
-                        } else if due.get(k).is_none_or(|t| now >= *t) || command == "show" {
-                            Some(("read".to_owned(), String::new()))
+                        } else if due.get(k).is_none_or(|t| now >= *t) {
+                            components::codex::scheduled(&vals[k])
                         } else {
                             None
                         };

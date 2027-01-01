@@ -944,6 +944,52 @@ impl Canvas {
             self.cover = Some((pixels.clone(), bitmap));
         }
     }
+    #[cfg(test)]
+    pub fn lyric_pixels(&self) -> usize {
+        let d = self.dib.as_ref().unwrap();
+        let mut count = 0;
+        for y in ((7. + 48. * 1.05) * self.dpi) as i32..((7. + 85. * 1.05) * self.dpi) as i32 {
+            for x in 10..d.size.cx - 10 {
+                let pixel = unsafe { GetPixel(d.dc, x, y) }.0;
+                if pixel != u32::MAX && pixel & 255 > 65 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+    pub fn thumbnail(&self, b: Box4, t: &crate::clip_history::Thumbnail) {
+        let (w, h) = (t.w, t.h);
+        if w == 0 || h == 0 || w as u64 * h as u64 != (t.pixels.len() / 4) as u64 {
+            return;
+        }
+        let z = (b[2] / w as f32).min(b[3] / h as f32);
+        let (dw, dh) = (w as f32 * z, h as f32 * z);
+        let r = self.rect([b[0] + (b[2] - dw) * 0.5, b[1] + (b[3] - dh) * 0.5, dw, dh]);
+        unsafe {
+            if let Ok(bitmap) = self.target.CreateBitmap(
+                D2D_SIZE_U {
+                    width: w,
+                    height: h,
+                },
+                Some(t.pixels.as_ptr().cast()),
+                w * 4,
+                &D2D1_BITMAP_PROPERTIES {
+                    pixelFormat: FORMAT,
+                    dpiX: 96.,
+                    dpiY: 96.,
+                },
+            ) {
+                self.target.DrawBitmap(
+                    &bitmap,
+                    Some(&r),
+                    self.strength,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
+        }
+    }
     pub fn draw_cover(&mut self, b: Box4) -> bool {
         let t = if self.motion {
             (self.fade.elapsed().as_secs_f32() * self.speed / 0.32).min(1.)

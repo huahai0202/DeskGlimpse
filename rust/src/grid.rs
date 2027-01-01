@@ -468,6 +468,17 @@ pub fn set_part(p: &mut V, key: &str, input: &str) {
     };
     p["Grid"]["args"][id] = json!(value);
 }
+// Treat clearing either existing field as removal only at save time, never during typing.
+pub fn clear_blank_countdown(p: &mut V, old: &V) {
+    let [name, day] = parts(p, "days");
+    let [old_name, old_day] = parts(old, "days");
+    if !old_name.is_empty()
+        && !old_day.is_empty()
+        && ((name.is_empty() && day == old_day) || (day.is_empty() && name == old_name))
+    {
+        p["Grid"]["args"]["days"] = json!("");
+    }
+}
 pub fn validate_fields(p: &V, old: &V) -> Result<(), &'static str> {
     for id in ["focus", "sit", "work", "days"] {
         if !has(p, id) || (has(old, id) && arg(p, id) == arg(old, id)) {
@@ -879,6 +890,22 @@ mod tests {
             assert!(
                 cols as f32 * z * 512. <= 1280.01 && n.div_ceil(cols) as f32 * z * 638. <= 660.01
             );
+        }
+    }
+    #[test]
+    fn clear_countdown_by_saving_blank() {
+        let mut old = config::defaults();
+        set_countdown(
+            &mut old,
+            chrono::NaiveDate::from_ymd_opt(2027, 4, 15).unwrap(),
+            Some("生日"),
+        );
+        for key in ["days:0", "days:1"] {
+            let mut draft = old.clone();
+            set_part(&mut draft, key, "  ");
+            clear_blank_countdown(&mut draft, &old);
+            assert_eq!(arg(&draft, "days"), "");
+            assert!(has(&draft, "days"));
         }
     }
     #[test]
