@@ -260,16 +260,44 @@ pub fn widget(c: &mut Canvas, data: &V, frame: usize, preview: bool) -> f32 {
     let rates = list(&t["rates"]);
     let peak = rates.iter().map(n).fold(0., f32::max);
     if o["RainChart"] == true && peak > 0. {
-        c.text([0., y, w, 22.], "未来两小时雨强", 12., col, true, -1);
+        let minutes = rates.iter().filter(|v| n(v) > 0.).count() * 5;
+        let level = if peak < 2.5 {
+            "小雨"
+        } else if peak < 10. {
+            "中雨"
+        } else {
+            "大雨"
+        };
+        let summary = if w >= 300. {
+            format!("未来2小时 · 有雨约{minutes}分钟 · 峰值{peak:.1} mm/h（{level}）")
+        } else {
+            format!("{level}约{minutes}分 · {peak:.1} mm/h")
+        };
+        c.text([0., y, w, 22.], &summary, 12., col, true, -1);
         let step = w / rates.len() as f32;
         for (i, v) in rates.iter().enumerate() {
             let a = n(v);
-            let bar = (a / peak * 32.).max(1.5);
+            if v.is_null() {
+                continue;
+            }
+            let bar = if a > 0. {
+                (a / peak.max(10.)).sqrt().mul_add(28., 4.)
+            } else {
+                1.5
+            };
             let left = step * i as f32;
             c.fill(
                 [left, y + 56. - bar, step * 0.78, bar],
                 2.,
-                if a > 0. { 0xff69c9ff } else { 0x99bcd3ec },
+                if a >= 10. {
+                    0xffff9872
+                } else if a >= 2.5 {
+                    0xff479aff
+                } else if a > 0. {
+                    0xff82deff
+                } else {
+                    0x99bcd3ec
+                },
             );
         }
         for (i, tick) in list(&t["ticks"]).iter().enumerate() {

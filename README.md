@@ -1,25 +1,31 @@
 <p align="center">
-  <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v4.6.0 · Windows 11 原生 Rust 透明桌面组件">
+  <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v4.6.1 · Windows 11 原生 Rust 透明桌面组件">
 </p>
 
 <p align="center">
-  <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.6.0/DeskGlimpse-Setup-4.6.0-x64.exe"><img src="docs/setup.svg" width="220" alt="下载中文安装版 EXE"></a>
+  <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.6.1/DeskGlimpse-Setup-4.6.1-x64.exe"><img src="docs/setup.svg" width="220" alt="下载中文安装版 EXE"></a>
   <a href="https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse.exe"><img src="docs/download.svg" width="220" alt="下载单文件版 EXE"></a>
 </p>
 
 <p align="center">
-  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.6.0">v4.6.0 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">运行说明</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
+  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.6.1">v4.6.1 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">运行说明</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
 </p>
 
 **DeskGlimpse** 是一款适用于 Windows 11 的透明桌面工具。你可以把时间、天气和设备电量放在第一页，把番茄钟和系统性能放在第二页，也可以只留一个音乐播放器。滚动鼠标滚轮即可翻页。
 
-**[下载安装版（Windows x64）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.6.0/DeskGlimpse-Setup-4.6.0-x64.exe)** · [下载免安装版](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.6.0/DeskGlimpse.exe) · [更新说明与 SHA-256 校验值](https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.6.0)
+**[下载安装版（Windows x64）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.6.1/DeskGlimpse-Setup-4.6.1-x64.exe)** · [下载免安装版](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.6.1/DeskGlimpse.exe) · [更新说明与 SHA-256 校验值](https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.6.1)
 
 双击单个 EXE 即可运行。界面由 Rust、Win32、Direct2D 和 DirectWrite 实现，无需 WebView2 或 .NET。主程序使用普通权限，可选的手柄电量服务也集成在同一文件中。
 
 <p align="center">
   <img src="docs/desktop-4.6.0.png" width="460" alt="DeskGlimpse 双列桌面布局，展示时间、耳机电量、天气、网速、备忘清单、倒数日和双语歌词">
 </p>
+
+## v4.6.1 更新
+
+- **蓝牙耳机**　同时显示两台耳机的电量条。超过两台时每 5 秒轮播，悬停暂停，滚轮翻页。点击卡片查看全部设备。
+- **北京时间**　按整秒刷新，关闭动画也能正常走秒。应用内校时不会修改 Windows 系统时间。
+- **两小时雨强**　显示预计有雨的总时长、峰值雨强及强度分级，按雨势为柱状图配色。
 
 ## v4.6.0 更新
 
@@ -73,7 +79,7 @@
 
 ## 一个程序，两种运行方式
 
-**安装版**　退出桌面程序，运行 DeskGlimpse-Setup-4.6.0-x64.exe。安装向导使用 .NET Framework 4.8，默认按当前用户安装。旧 MSI 版请先卸载或选择不同目录。新版可通过 Windows「已安装的应用」修复或卸载。
+**安装版**　退出桌面程序，运行 DeskGlimpse-Setup-4.6.1-x64.exe。安装向导使用 .NET Framework 4.8，默认按当前用户安装。旧 MSI 版请先卸载或选择不同目录。新版可通过 Windows「已安装的应用」修复或卸载。
 
 **免安装版**　双击 `DeskGlimpse.exe` 以普通权限显示桌面组件。时钟、天气、音乐、耳机和手柄 DInput 模式都可直接使用。
 
@@ -96,11 +102,11 @@
 
 ## 天气与提醒
 
-时钟使用电脑本地时间，天气预报使用北京时间。天气图标随昼夜和天气变化。温度条两端是今日最低温和最高温，白点标出当前气温。
+时钟和天气预报使用北京时间。时钟可见时每 30 分钟通过 NTP 向 ntp.aliyun.com 校时，失败时尝试 time.windows.com。没有有效校时结果时使用系统时间换算为北京时间。天气图标随昼夜和天气变化。温度条两端是今日最低温和最高温，白点标出当前气温。
 
 | 功能 | 何时显示 | 如何查看或关闭 |
 | --- | --- | --- |
-| **未来两小时雨强** | 分钟预报有雨时显示 24 根柱子，每根代表 5 分钟 | 柱子越高，雨势越强。蓝色短横线表示无雨，灰色细线表示数据缺失。无雨、仅降雪或预报失效时整张图自动隐藏 |
+| **未来两小时雨强** | 分钟预报有雨时显示 24 根柱子，每根代表 5 分钟 | 柱子越高，雨势越强。浅蓝、蓝、橙分别表示小雨、中雨、大雨。短横线表示无雨，留空表示缺少数据。无雨、仅降雪或预报失效时整张图自动隐藏 |
 | **未来三小时降雨提醒** | 逐小时降雨概率达到设定值，默认 60%。有分钟数据时优先显示预计降雨时段 | 点击整条提醒关闭。未关闭的提醒重启后恢复，两次提醒至少间隔 2 小时 |
 | **气象预警** | 按级别排列，红色和橙色优先，图标可开启呼吸动画 | 点击预警展开透明详情，再点同一条收起，点击其他预警可切换。超过三条可展开查看全部，解除或到期后自动移除。点击单条预警右侧的 × 可移除，在「设置 → 通用」可恢复当前地点已移除的有效预警。 |
 | **明日降温** | 明日最高温比今天低至少 5°C，阈值可调 | 点击关闭当天的降温提醒 |

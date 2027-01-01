@@ -1,7 +1,7 @@
 //! Component identity is a persistent key, never a position in the registry.
 use crate::{V, paint::Canvas, ui::s};
 mod battery;
-mod clock;
+pub(crate) mod clock;
 pub(crate) mod codex;
 mod forecast;
 mod memos;
@@ -12,6 +12,7 @@ pub(crate) mod quick;
 mod runtime;
 pub mod tools;
 pub use battery::device_name;
+pub(crate) use battery::AudioPages;
 pub use player::media_height;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

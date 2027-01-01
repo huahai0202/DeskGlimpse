@@ -3,6 +3,83 @@ use crate::{
     paint::*,
     ui::{pulse, s},
 };
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub(crate) struct AudioPages {
+    page: usize,
+    count: usize,
+    delta: f32,
+    due: Option<Instant>,
+}
+
+impl AudioPages {
+    pub fn set_devices(&mut self, audio: &V) -> usize {
+        let count = audio["items"].as_array().map_or(0, Vec::len);
+        if self.count != count {
+            *self = Self {
+                count,
+                ..Default::default()
+            };
+        }
+        self.page
+    }
+
+    pub fn multiple(&self) -> bool {
+        self.count > 2
+    }
+
+    fn step(&mut self, previous: bool) {
+        let pages = self.count.div_ceil(2);
+        self.page = (self.page + if previous { pages - 1 } else { 1 }) % pages;
+    }
+
+    pub fn wheel(&mut self, amount: f32) -> usize {
+        self.due = None;
+        match crate::grid::wheel(&mut self.delta, amount) {
+            "page:prev" => self.step(true),
+            "page:next" => self.step(false),
+            _ => {}
+        }
+        self.page
+    }
+
+    pub fn advance(&mut self, now: Instant, active: bool) -> Option<usize> {
+        if !active || !self.multiple() {
+            self.due = None;
+            return None;
+        }
+        self.delta = 0.;
+        let next = now + Duration::from_secs(5);
+        if now < *self.due.get_or_insert(next) {
+            return None;
+        }
+        self.due = Some(next);
+        self.step(false);
+        Some(self.page)
+    }
+}
+
+#[test]
+fn audio_paging() {
+    let mut p = AudioPages::default();
+    let start = Instant::now();
+    let at = |s| start + Duration::from_secs(s);
+    let devices = serde_json::json!({"items":[1,2,3,4,5]});
+    p.set_devices(&devices);
+    assert_eq!(p.advance(start, true), None);
+    assert_eq!(p.advance(at(5), true), Some(1));
+    assert_eq!(p.advance(at(12), false), None);
+    assert_eq!(p.wheel(-1.), 2);
+    assert_eq!(p.wheel(-1.), 0);
+    assert_eq!(p.wheel(1.), 2);
+    assert_eq!(p.set_devices(&devices), 2);
+    assert_eq!(p.advance(at(14), true), None);
+    assert_eq!(p.advance(at(19), true), Some(0));
+    assert_eq!(p.set_devices(&serde_json::json!({"items":[1,2]})), 0);
+    assert!(!p.multiple());
+}
+
 pub(super) fn draw(
     c: &mut Canvas,
     super::View {
@@ -14,7 +91,39 @@ pub(super) fn draw(
     }: super::View,
 ) {
     let key = if id == "Pad" { "pad" } else { "audio" };
-    c.hit([0.,0.,216.,68.],format!("expand:{id}"));
+    c.hit([0., 0., 216., 68.], format!("expand:{id}"));
+    if key == "audio"
+        && let Some(items) = data[key]["items"].as_array().filter(|a| a.len() > 1)
+    {
+        let page = data["audioPage"].as_u64().unwrap_or(0) as usize % items.len().div_ceil(2);
+        let pair = &items[page * 2..items.len().min(page * 2 + 2)];
+        for (i, item) in pair.iter().enumerate() {
+            let y = if pair.len() == 1 { 17. } else { i as f32 * 34. };
+            let pct = item["pct"].as_u64();
+            let color = if pct.is_some_and(|p| p <= 20) {
+                0xffff7676
+            } else {
+                0xff73d7ff
+            };
+            c.image([0., y, 24., 20.], key, None, 1.);
+            c.text([30., y, 139., 20.], s(&item["name"]), 13., col, true, -1);
+            c.text(
+                [170., y, 46., 20.],
+                &pct.map_or("—".into(), |p| format!("{p}%")),
+                14.,
+                color,
+                true,
+                1,
+            );
+            if let Some(p) = pct {
+                c.fill([2., y + 24., 214., 3.], 1.5, 0x889daebb);
+                if p > 0 {
+                    c.fill([2., y + 24., 2.14 * p as f32, 3.], 1.5, color);
+                }
+            }
+        }
+        return;
+    }
     battery(c, &data[key], key, [0., 4.], col, frame, &data["o"]);
 }
 pub fn device_name<'a>(o: &'a V, v: &'a V, pad: bool) -> &'a str {

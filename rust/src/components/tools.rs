@@ -496,7 +496,14 @@ impl Tools {
         let h = if self.active == "capture" {
             192.
         } else if self.audio() {
-            if self.active == "Audio" { 330. } else { 264. }
+            if self.active == "Audio" {
+                330. + 66.
+                    * state["audio"]["items"]
+                        .as_array()
+                        .map_or(0, |a| a.len().saturating_sub(1)) as f32
+            } else {
+                264.
+            }
         } else if self.active == "Pad" {
             195.
         } else if timer {
@@ -715,34 +722,40 @@ impl Tools {
         let mut y = 65.;
         if pad || self.active == "Audio" {
             let key = if pad { "pad" } else { "audio" };
-            let v = &state[key];
-            c.image([18., y, 53., 45.], key, None, 1.);
-            c.song_text(
-                [84., y, w - 173., 23.],
-                super::device_name(&state["o"], v, pad),
-                15.,
-                WHITE,
-                true,
-            );
-            let info = ["status", "mode", "link"]
-                .iter()
-                .map(|k| s(&v[*k]))
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ");
-            c.song_text([84., y + 23., w - 112., 21.], &info, 12., MUTED, false);
-            let level = v["pct"]
-                .as_u64()
-                .map(|n| format!("{n}%"))
-                .unwrap_or_else(|| {
-                    v["level"]
-                        .as_u64()
-                        .and_then(|i| ["空", "低", "中", "满"].get(i as usize))
-                        .unwrap_or(&"—")
-                        .to_string()
-                });
-            c.text([w - 91., y, 72., 25.], &level, 18., ACC, true, 1);
-            y += 66.;
+            let items = state[key]["items"].as_array().filter(|a| a.len() > 1);
+            for v in items.map_or(std::slice::from_ref(&state[key]), |a| a.as_slice()) {
+                c.image([18., y, 53., 45.], key, None, 1.);
+                c.song_text(
+                    [84., y, w - 173., 23.],
+                    if items.is_some() {
+                        s(&v["name"])
+                    } else {
+                        super::device_name(&state["o"], v, pad)
+                    },
+                    15.,
+                    WHITE,
+                    true,
+                );
+                let info = ["status", "mode", "link"]
+                    .iter()
+                    .map(|k| s(&v[*k]))
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                c.song_text([84., y + 23., w - 112., 21.], &info, 12., MUTED, false);
+                let level = v["pct"]
+                    .as_u64()
+                    .map(|n| format!("{n}%"))
+                    .unwrap_or_else(|| {
+                        v["level"]
+                            .as_u64()
+                            .and_then(|i| ["空", "低", "中", "满"].get(i as usize))
+                            .unwrap_or(&"—")
+                            .to_string()
+                    });
+                c.text([w - 91., y, 72., 25.], &level, 18., ACC, true, 1);
+                y += 66.;
+            }
         }
         if self.audio() {
             for (i, (title, key)) in [("系统默认输出", "out:mute"), ("系统默认麦克风", "in:mic")]

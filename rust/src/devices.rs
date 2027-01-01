@@ -206,17 +206,25 @@ pub fn audio() -> V {
             BluetoothFindDeviceClose(h);
         }
         found.sort();
-        if let Some((_, name, pct, id)) = found.first() {
-            let status = if charging(id) == Some(true) {
-                "充电中"
-            } else {
-                match pct {
-                    None => "未上报电量",
-                    Some(0..=20) => "电量低",
-                    _ => "已连接",
-                }
-            };
-            json!({"name":name,"pct":pct,"status":status,"online":true})
+        let items: Vec<_> = found
+            .iter()
+            .map(|(_, name, pct, id)| {
+                let status = if charging(id) == Some(true) {
+                    "充电中"
+                } else {
+                    match pct {
+                        None => "未上报电量",
+                        Some(0..=20) => "电量低",
+                        _ => "已连接",
+                    }
+                };
+                json!({"name":name,"pct":pct,"status":status,"online":true})
+            })
+            .collect();
+        if let Some(first) = items.first() {
+            let mut audio = first.clone();
+            audio["items"] = V::Array(items);
+            audio
         } else {
             json!({"status":"未连接"})
         }

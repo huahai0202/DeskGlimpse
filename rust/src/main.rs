@@ -391,6 +391,7 @@ struct App {
     size: (f64, f64),
     page: usize,
     page_delta: f32,
+    audio_pages: components::AudioPages,
     memo_delta: f32,
     memo_offset: usize,
     reveal: String,
@@ -440,6 +441,7 @@ impl App {
             size: (414., 164.),
             page: 0,
             page_delta: 0.,
+            audio_pages: Default::default(),
             memo_delta: 0.,
             memo_offset: 0,
             reveal: String::new(),
@@ -633,6 +635,7 @@ impl App {
         };
         let mut data = json!({"editing":self.views[SETTINGS].is_some(),"samples":self.component_samples(),"memos":memos,"memoTotal":total,"memoOffset":self.memo_offset,"lyricSource":self.lyric_source,"lyricMiss":self.lyric_misses>0 && self.lyrics.is_empty(),"lyrics":!self.lyrics.is_empty(),"type":"state","o":opts,"weather":w,"audio":self.audio,"pad":self.pad,"media":self.media,"dark":dark,"selected":self.selected,"active":self.visible||self.views[SETTINGS].is_some()});
 
+        data["audioPage"] = json!(self.audio_pages.set_devices(&self.audio));
         if grid::slot(&self.state["o"]) != grid::slot(&data["o"]) {
             self.page = 0;
             self.page_delta = 0.;
@@ -1427,6 +1430,13 @@ impl App {
                 if i >= DETAIL {
                     cmd = self.tools[i].wheel(amount).into();
                 } else if i == DESK {
+                    if self.audio_pages.multiple()
+                        && c.hovered().is_some_and(|h| h.cmd == "expand:Audio")
+                    {
+                        self.state["audioPage"] = json!(self.audio_pages.wheel(amount));
+                        self.render(DESK);
+                        return false;
+                    }
                     let limit = (self.state["memoTotal"].as_u64().unwrap_or(0) as usize)
                         .saturating_sub(calendar::memo_rows(&self.p));
                     if limit > 0 && c.hovered().is_some_and(|h| h.cmd.starts_with("memo_")) {
@@ -1717,6 +1727,8 @@ fn main() {
     let mut maintenance = animation_start;
     let mut next_frame = animation_start;
     let mut minute = now() / 60;
+    let mut sync_due = animation_start;
+    let mut clock_tick = 0;
     // Windows can briefly report no session between tracks.
     let mut gap_check: Option<Instant> = None;
     let mut gap_start: Option<Instant> = None;
@@ -1847,6 +1859,30 @@ fn main() {
                 let motion = app.p["Motion"] == true;
                 let animated = motion && app.components_animated();
                 let mut wake = maintenance;
+                if app.audio_pages.multiple() {
+                    let active = app.visible && app.views[DESK].as_ref().is_some_and(|v| {
+                        v.c.hits.iter().any(|h| h.cmd == "expand:Audio")
+                            && !v.c.hovered().is_some_and(|h| h.cmd == "expand:Audio")
+                    });
+                    if let Some(page) = app.audio_pages.advance(time, active) {
+                        app.state["audioPage"] = json!(page);
+                        app.render(DESK);
+                    }
+                }
+                if app.visible && grid::has(&app.p, "Clock") {
+                    if time >= sync_due {
+                        components::clock::sync();
+                        sync_due = time + Duration::from_secs(1800);
+                    }
+                    let ms = components::clock::millis();
+                    let period = if app.p["ClockSeconds"] == true { 1000 } else { 60000 };
+                    let tick = ms / period;
+                    if tick != clock_tick {
+                        clock_tick = tick;
+                        app.render(DESK);
+                    }
+                    wake = wake.min(Instant::now() + Duration::from_millis((period-ms%period) as u64));
+                }
                 if let Some(check) = gap_check {
                     if time >= check {
                         gap_check = None;
