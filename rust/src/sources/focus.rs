@@ -76,6 +76,17 @@ impl Focus {
                 *t += Duration::from_secs(300);
             }
         }
+        if !self.rest
+            && !self.paused
+            && self.deadline.is_none()
+            && let Some(n @ (15 | 25 | 50)) = cmd
+                .strip_prefix("quick:")
+                .and_then(|s| s.parse::<u64>().ok())
+        {
+            self.duration = n * 60;
+            self.remaining = self.duration;
+            self.deadline = Some(now + Duration::from_secs(self.duration));
+        }
         let running = self.deadline.is_some();
         let round = if self.rest {
             self.completed.saturating_sub(1) % 4 + 1
@@ -91,6 +102,7 @@ impl Focus {
             ("休息", short)
         };
         json!({
+            "quick":!running && !self.paused && !self.rest,
             "progress":1.-self.remaining as f64/self.duration as f64,
             "title":if self.long {"长休息"} else if self.rest {"短休息"} else {"番茄专注"},
             "text":format!("{:02}:{:02}",self.remaining/60,self.remaining%60),
@@ -126,6 +138,15 @@ fn manual_transition_waits_and_pause_preserves_time() {
         f.at("1/2", "", end + Duration::from_secs(300))["completed"],
         1
     );
+}
+
+#[test]
+fn quick_focus_does_not_replace_default() {
+    let mut f = Focus::default();
+    let now = Instant::now();
+    assert_eq!(f.at("33/5", "quick:15", now)["text"], "15:00");
+    assert_eq!(f.at("33/5", "quick:25", now)["text"], "15:00");
+    assert_eq!(f.at("33/5", "reset", now)["text"], "33:00");
 }
 
 #[test]

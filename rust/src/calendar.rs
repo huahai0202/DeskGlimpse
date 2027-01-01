@@ -246,7 +246,7 @@ pub struct Calendar {
     pub picking: bool,
     pub event_name: Option<String>,
     pub event_error: bool,
-    pub countdown: Option<(NaiveDate, String)>,
+    pub countdown: Vec<(NaiveDate, String)>,
     months: Months,
     pub drawn_on: Option<NaiveDate>,
     displayed: Option<i32>,
@@ -553,8 +553,8 @@ impl Calendar {
             if let Some((d, memo)) = self.chosen() {
                 self.event_name = Some(
                     self.countdown
-                        .as_ref()
-                        .filter(|(day, _)| *day == d)
+                        .iter()
+                        .find(|(day, _)| *day == d)
                         .map(|(_, name)| name.clone())
                         .unwrap_or(memo),
                 );
@@ -874,14 +874,11 @@ pub fn draw(
     {
         let active = state
             .countdown
-            .as_ref()
-            .is_some_and(|(target, _)| *target == date);
-        let replacing = state.countdown.is_some() && !active;
+            .iter()
+            .any(|(target, _)| *target == date);
         c.fill([20., h - 110., w - 40., 1.], 0., LINE);
         let label = if state.event_error {
             "保存失败，请重试"
-        } else if replacing {
-            "替换当前倒数日"
         } else if active {
             "编辑倒数日"
         } else {
@@ -963,8 +960,8 @@ pub fn draw(
     };
     let event = state
         .countdown
-        .as_ref()
-        .filter(|(d, _)| *d == selected)
+        .iter()
+        .find(|(d, _)| *d == selected)
         .map(|(_, title)| title.as_str());
     details(c, selected, today, h, &state.rest, state.rest_failed, event);
     let note = state.note(selected);
@@ -1113,8 +1110,8 @@ fn grid(
         }
         if state
             .countdown
-            .as_ref()
-            .is_some_and(|(target, _)| *target == d)
+            .iter()
+            .any(|(target, _)| *target == d)
         {
             c.boxed(
                 [x + 2., y, cw - 4., rh - 2.],

@@ -440,6 +440,7 @@ pub(crate) fn schedule(setting: &str, now: NaiveTime) -> V {
     json!({"text":countdown((span-elapsed) as u64),"sub":setting,"progress":elapsed as f32/span as f32})
 }
 mod focus;
+mod power;
 use focus::Focus;
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -457,6 +458,7 @@ pub(crate) fn preview_focus(spec: &str) -> V {
 struct LocalData {
     sit_silent: bool,
     focus: Focus,
+    power: power::Power,
     sitting: Option<Instant>,
     reminded: bool,
     perf: Option<Perf>,
@@ -492,6 +494,7 @@ impl LocalData {
         let t = Local::now();
         let day = t.date_naive();
         match k {
+            Sampler::Power => self.power.sample(cmd),
             Sampler::Net => self.traffic.sample(spec),
             Sampler::Perf => {
                 if self.perf.is_none() {

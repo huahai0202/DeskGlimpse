@@ -402,6 +402,38 @@ impl BoardMotion {
             m.last = c.mouse;
         }
     }
+    fn removal_zone(c: &Canvas) -> bool {
+        let (x, y) = c.mouse;
+        if x < 0. || x > c.w || y < 0. || y > c.h {
+            return false;
+        }
+        if y <= 67. {
+            return x < c.w - 350.;
+        }
+        // Keep gaps between pages safe during cross-page moves.
+        let mut bounds = [c.w, c.h, 0f32, 0f32];
+        for h in c.hits.iter().filter(|h| h.cmd.starts_with("drop:")) {
+            bounds[0] = bounds[0].min(h.b[0]);
+            bounds[1] = bounds[1].min(h.b[1]);
+            bounds[2] = bounds[2].max(h.b[0] + h.b[2]);
+            bounds[3] = bounds[3].max(h.b[1] + h.b[3]);
+        }
+        bounds[2] > 0. && (x < bounds[0] - 10. || x > bounds[2] + 10. || y > bounds[3] + 10.)
+    }
+    pub fn drop_at(&mut self, p: &mut V, c: &Canvas) -> Option<String> {
+        if Self::removal_zone(c) && ids(p).len() > 1 {
+            let m = self.moving.take()?;
+            p["Grid"] = m.original;
+            change(p, &format!("remove:{}", m.id), &mut String::new());
+            return ids(p).first().and_then(V::as_str).map(String::from);
+        }
+        self.release(
+            p,
+            c.hits
+                .iter()
+                .any(|h| h.cmd.starts_with("drop:") && inside(h.b, c.mouse)),
+        )
+    }
     pub fn release(&mut self, p: &mut V, apply: bool) -> Option<String> {
         let m = self.moving.take()?;
         if !apply {
@@ -659,6 +691,25 @@ pub fn overview(c: &mut Canvas, d: &V, motion: &mut BoardMotion) {
     }
     if let Some((t, b)) = floating {
         board_card(c, d, t, b, z, true, false);
+    }
+    if motion.moving.is_some() {
+        let hot = BoardMotion::removal_zone(c);
+        let b = [14., 9., (c.w - 370.).max(95.), 48.];
+        c.fill(b, 12., if hot { 0xff903745 } else { 0xff412834 });
+        c.text(
+            b,
+            if ids(p).len() < 2 {
+                "至少保留一个组件"
+            } else if hot {
+                "松开移除 · 保留设置"
+            } else {
+                "拖到这里或页面外侧移除"
+            },
+            15.,
+            0xffffc0c0,
+            true,
+            0,
+        );
     }
     c.transitioning = animating;
 }

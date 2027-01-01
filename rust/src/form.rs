@@ -573,7 +573,30 @@ impl Form {
                 self.pos = 0.;
                 return "";
             }
-            "clear_countdown" => self.draft["Grid"]["args"]["days"] = json!(""),
+            "add_countdown" | "next_countdown" => {
+                let current = crate::grid::arg(&self.draft, "days").to_string();
+                if !current.is_empty()
+                    && (crate::grid::part(&self.draft, "days:0").is_empty()
+                        || crate::grid::part(&self.draft, "days:1")
+                            .parse::<chrono::NaiveDate>()
+                            .is_err())
+                {
+                    self.note = "请先填写事件名称并选择日期".into();
+                    return "";
+                }
+                if op == "add_countdown" {
+                    if !current.is_empty() {
+                        if let Some(list) = self.draft["ExtraDays"].as_array_mut() {
+                            list.insert(0, json!(current));
+                            self.draft["Grid"]["args"]["days"] = json!("");
+                        }
+                    }
+                    self.note = "输入新事件名称，点击日期框选择日期".into();
+                } else {
+                    crate::grid::cycle_day(&mut self.draft, false);
+                }
+            }
+            "clear_countdown" => crate::grid::cycle_day(&mut self.draft, true),
             "solo" => {
                 let selected = self.selected().to_owned();
                 crate::grid::solo(&mut self.draft, &selected);
@@ -1378,6 +1401,22 @@ impl Form {
 mod tests {
     use super::*;
     use crate::config;
+    #[test]
+    fn countdown_settings_preserve_previous_entries() {
+        let mut p = config::defaults();
+        crate::grid::set_countdown(&mut p, "2030-01-01".parse().unwrap(), Some("元旦"));
+        let mut f = Form::new(&p);
+        f.action("add_countdown");
+        crate::grid::set_part(&mut f.draft, "days:0", "旅行");
+        crate::grid::set_part(&mut f.draft, "days:1", "20300601");
+        let saved = config::draft(&p, &f.msg(), false).unwrap();
+        assert_eq!(crate::grid::countdowns(&saved).len(), 2);
+        f.action("next_countdown");
+        assert_eq!(crate::grid::part(&f.draft, "days:0"), "元旦");
+        f.action("clear_countdown");
+        assert_eq!(crate::grid::part(&f.draft, "days:0"), "旅行");
+        assert_eq!(crate::grid::countdowns(&p).len(), 1);
+    }
     #[test]
     fn theme_roundtrip() {
         let p = config::defaults();

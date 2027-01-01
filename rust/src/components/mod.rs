@@ -19,6 +19,7 @@ pub use player::media_height;
 pub enum Sampler {
     Net,
     Perf,
+    Power,
     Uptime,
     Days,
     Work,

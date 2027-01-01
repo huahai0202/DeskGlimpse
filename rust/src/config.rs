@@ -115,7 +115,7 @@ fn recover_missing(k: &RegKey, dir: &std::path::Path) {
     }
 }
 pub fn defaults() -> V {
-    json!({"Grid":crate::grid::defaults(),"City":"宣州","Font":"Segoe UI","Tone":"浅色","Theme":0,"Lat":30.94658,"Lon":118.7495,"Motion":true,"Speed":100,"Transparency":18,"CalendarTransparency":18,"Radius":19,"Startup":false,"Lyrics":false,"TwoLines":false,"MusicDir":"","OnlineLyrics":false,"AudioName":"","PadName":"","Alerts":true,"Daily":true,"MicTap":true,"WeekdaysOnly":false,"FocusAuto":false,"FocusLong":true,"FocusSound":true,"SitSound":true,"AnnualEvent":false,"ClipType":0,"LightStep":5,"Clock12":false,"ClockSeconds":false,"ClockNumeric":false,"MemoDone":true,"MemoPast":true,"MemoOldest":false,"NetGraph":true,"NetBits":false,"NetWifi":true,"PerfCpu":true,"PerfGpu":true,"PerfMemory":true,"SpectrumMirror":false,"SpectrumTitle":false,"UptimeCompact":false,"TempF":false,"YearDetail":true,"YearBar":true,"CodexPrivate":false,"RecordFirst":false,"HotspotShortcut":true,"ShowEventDate":true,"ShowRestDate":true,"ClipRows":6,"VolumeStep":5,"TimerMinutes":5,"PingSeconds":10,"MemoRows":5,"Scale":100,"Gap":36,"RowGap":16,"HeadSeconds":15,"PadSeconds":5,"WeatherMinutes":15,"Threshold":60,"Warnings":true,"PriorityPulse":true,"Cooling":true,"RainChart":true,"CoolingDegrees":5,"ApiHost":null,"ProtectedKey":null,"Screen":"","Anchor":"右上","OffsetX":0,"OffsetY":0,"LockPosition":false,"Snap":true,"Eco":false,"ShowMode":true})
+    json!({"Grid":crate::grid::defaults(),"City":"宣州","Font":"Segoe UI","Tone":"浅色","Theme":0,"Lat":30.94658,"Lon":118.7495,"Motion":true,"Speed":100,"Transparency":18,"CalendarTransparency":18,"Radius":19,"Startup":false,"Lyrics":false,"TwoLines":false,"MusicDir":"","OnlineLyrics":false,"AudioName":"","PadName":"","Alerts":true,"Daily":true,"MicTap":true,"WeekdaysOnly":false,"FocusAuto":false,"FocusLong":true,"FocusSound":true,"SitSound":true,"AnnualEvent":false,"ExtraDays":[],"ClipType":0,"LightStep":5,"Clock12":false,"ClockSeconds":false,"ClockNumeric":false,"MemoDone":true,"MemoPast":true,"MemoOldest":false,"NetGraph":true,"NetBits":false,"NetWifi":true,"PerfCpu":true,"PerfGpu":true,"PerfMemory":true,"SpectrumMirror":false,"SpectrumTitle":false,"UptimeCompact":false,"TempF":false,"YearDetail":true,"YearBar":true,"CodexPrivate":false,"RecordFirst":false,"HotspotShortcut":true,"ShowEventDate":true,"ShowRestDate":true,"ClipRows":6,"VolumeStep":5,"TimerMinutes":5,"PingSeconds":10,"MemoRows":5,"Scale":100,"Gap":36,"RowGap":16,"HeadSeconds":15,"PadSeconds":5,"WeatherMinutes":15,"Threshold":60,"Warnings":true,"PriorityPulse":true,"Cooling":true,"RainChart":true,"CoolingDegrees":5,"ApiHost":null,"ProtectedKey":null,"Screen":"","Anchor":"右上","OffsetX":0,"OffsetY":0,"LockPosition":false,"Snap":true,"Eco":false,"ShowMode":true})
 }
 pub fn coords(p: &V) -> String {
     format!(
@@ -321,7 +321,9 @@ pub fn save(p: &V) -> Res<()> {
     if let Some(h) = p["ApiHost"].as_str() {
         stored["ApiHost"] = json!(format!("dpapi:{}", crypt(h, "", true)?));
     }
-    binary("OptionsV4", serde_json::to_vec(&stored).unwrap()).map_err(|_| "无法保存设置")
+    let bytes=serde_json::to_vec(&stored).unwrap();
+    if bytes.len()>65536 {return Err("设置已超过容量，请减少倒数日或缩短事件名");}
+    binary("OptionsV4", bytes).map_err(|_| "无法保存设置")
 }
 // Apply the showcase layout only on first launch. Older profiles inherit
 // the original missing-field defaults and keep their own page boundaries.
@@ -330,7 +332,7 @@ fn first_run() -> V {
     p["Grid"]["sets"][0] = json!([
         "Clock", "Audio", "Weather", "net", "RecentMemos", "days", "holiday", "spectrum", "Media",
         "capture", "disk", "perf", "ping", "volume", "sit", "Pad", "hotspot", "timer", "focus", "codex",
-        "clipboard", "uptime", "temp", "work", "brightness", "mic", "year"
+        "clipboard", "uptime", "temp", "work", "brightness", "mic", "year", "power"
     ]);
     p["Grid"]["breaks"] = json!([9, 20]);
     p["Grid"]["style"][0] = json!({

@@ -8,14 +8,25 @@ impl App {
         // The date picker previews changes before the saved worker configuration changes.
         let now = chrono::Local::now();
         if grid::has(&self.p, "days") {
-            let mut spec = grid::arg(&self.p, "days").to_string();
-            if self.p["AnnualEvent"] == true
-                && let Some((name, date)) = spec.rsplit_once(' ')
-                && let Ok(date) = date.parse()
+            let list = grid::countdowns(&self.p);
+            if list.is_empty()
+                || self.views[SETTINGS].is_some() && grid::arg(&self.p, "days").is_empty()
             {
-                spec = format!("{name} {}", sources::annual_date(date, now.date_naive()));
+                samples["days"] = sources::countdown_day("", now.date_naive());
+            } else {
+                let i = if self.views[SETTINGS].is_some() {
+                    0
+                } else {
+                    self.day_offset % list.len()
+                };
+                let (date, title) = &list[i];
+                let mut event =
+                    sources::countdown_day(&format!("{title} {date}"), now.date_naive());
+                if list.len() > 1 {
+                    event["title"] = json!(format!("{}/{}  {title}", i + 1, list.len()));
+                }
+                samples["days"] = event;
             }
-            samples["days"] = sources::countdown_day(&spec, now.date_naive());
         }
         if grid::has(&self.p, "work") {
             if self.p["WeekdaysOnly"] == true && now.weekday().number_from_monday() > 5 {

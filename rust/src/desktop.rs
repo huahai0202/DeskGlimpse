@@ -145,9 +145,12 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn GetSystemPowerStatus(p: *mut [u32; 3]) -> i32;
 }
+pub fn power_status() -> Option<[u32; 3]> {
+    let mut data = [0; 3];
+    (unsafe { GetSystemPowerStatus(&mut data) } != 0).then_some(data)
+}
 pub fn on_battery() -> bool {
-    let mut data = [0u32; 3];
-    unsafe { GetSystemPowerStatus(&mut data) != 0 && (data[0] & 255 == 0 || data[0] >> 24 == 1) }
+    power_status().is_some_and(|data| data[0] & 255 == 0 || data[0] >> 24 == 1)
 }
 unsafe extern "system" fn collect(m: H, _: H, _: *mut Rect, param: isize) -> i32 {
     let mut info = MonitorInfo {

@@ -258,20 +258,7 @@ impl Panel {
                 }
                 CAL => {
                     let opts = &data["o"];
-                    f.calendar.countdown = if grid::has(opts, "days") {
-                        grid::part(opts, "days:1").parse().ok().map(|date| {
-                            (
-                                if opts["AnnualEvent"] == true {
-                                    sources::annual_date(date, chrono::Local::now().date_naive())
-                                } else {
-                                    date
-                                },
-                                grid::part(opts, "days:0").to_string(),
-                            )
-                        })
-                    } else {
-                        None
-                    };
+                    f.calendar.countdown = grid::countdowns(opts);
                     size = calendar::panel_size(aw, ah);
                     c.font = data["o"]["Font"]
                         .as_str()
@@ -394,6 +381,8 @@ struct App {
     page: usize,
     page_delta: f32,
     audio_pages: components::AudioPages,
+    day_offset: usize,
+    day_delta: f32,
     memo_delta: f32,
     memo_offset: usize,
     reveal: String,
@@ -444,6 +433,8 @@ impl App {
             page: 0,
             page_delta: 0.,
             audio_pages: Default::default(),
+            day_offset: 0,
+            day_delta: 0.,
             memo_delta: 0.,
             memo_offset: 0,
             reveal: String::new(),
@@ -667,6 +658,8 @@ impl App {
             && [
                 "Font",
                 "CalendarTransparency",
+                "ExtraDays",
+                "AnnualEvent",
                 "Theme",
                 "Radius",
                 "Motion",
@@ -725,6 +718,9 @@ impl App {
         match cmd {
             "save" => {
                 grid::clear_blank_countdown(&mut opt, &self.saved);
+                if grid::arg(&opt, "days").is_empty() {
+                    grid::cycle_day(&mut opt, true);
+                }
                 grid::validate_fields(&opt, &self.saved)?;
                 config::commit(&self.saved, &opt)?;
                 let source = coords(&self.saved) != coords(&opt)
@@ -809,12 +805,7 @@ impl App {
         };
         let title = title.trim();
         let removing = clear || title.is_empty();
-        if removing
-            && !state
-                .countdown
-                .as_ref()
-                .is_some_and(|(day, _)| *day == date)
-        {
+        if removing && !state.countdown.iter().any(|(day, _)| *day == date) {
             state.event_name = None;
             self.render(CAL);
             return;
@@ -828,6 +819,7 @@ impl App {
             self.render(CAL);
             return;
         }
+        self.day_offset = 0;
         self.saved = saved;
         grid::set_countdown(&mut self.p, date, title);
         if let Some(v) = self.views[SETTINGS].as_mut() {
@@ -1021,14 +1013,12 @@ impl App {
                 let today = chrono::Local::now().date_naive();
                 let date = if cmd == "open_rest" {
                     calendar::next_rest(today).map(|(d, _)| d)
+                } else if cmd == "open_countdown" {
+                    self.state["samples"]["days"]["sub"]
+                        .as_str()
+                        .and_then(|s| s.parse().ok())
                 } else {
-                    grid::part(&self.p, "days:1").parse().ok().map(|date| {
-                        if cmd == "open_countdown" && self.p["AnnualEvent"] == true {
-                            sources::annual_date(date, today)
-                        } else {
-                            date
-                        }
-                    })
+                    grid::part(&self.p, "days:1").parse().ok()
                 };
                 self.close(ALERT);
                 self.panel(CAL, target);
@@ -1154,6 +1144,10 @@ impl App {
                 f.calendar.action(cmd);
                 self.render(CAL);
             }
+            "timer_toggle" if i == DESK => self.tools[detail("timer")].toggle_timer(),
+            "power_settings" if matches!(i, DESK | SETTINGS) => {
+                sources::open_settings(windows::core::w!("ms-settings:powersleep"))
+            }
             "component:net:wifi" if i == DESK && grid::has(&self.p, "net") => {
                 sources::open_settings(windows::core::w!("ms-availablenetworks:"))
             }
@@ -1191,6 +1185,9 @@ impl App {
                 }
             }
             _ if i == SETTINGS => {
+                if matches!(cmd, "next_countdown" | "clear_countdown" | "add_countdown") {
+                    self.day_offset = 0;
+                }
                 let op = view.form.action(cmd);
                 if view.form.tab == 4
                     && (cmd == "solo"
@@ -1444,9 +1441,29 @@ impl App {
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / c.dpi / 60.,
                     _ => 0.,
                 };
-                if i >= DETAIL {
+                if i == detail("timer") {
+                    if let Some(h) = c.hovered() {
+                        self.tools[i].adjust_time(&h.cmd, amount);
+                        self.update();
+                    }
+                    return false;
+                } else if i >= DETAIL {
                     cmd = self.tools[i].wheel(amount).into();
                 } else if i == DESK {
+                    if c.hovered().is_some_and(|h| h.cmd == "open_countdown") {
+                        let count = grid::countdowns(&self.p).len();
+                        if count > 1 {
+                            match grid::wheel(&mut self.day_delta, amount) {
+                                "page:prev" => {
+                                    self.day_offset = (self.day_offset + count - 1) % count
+                                }
+                                "page:next" => self.day_offset = (self.day_offset + 1) % count,
+                                _ => return false,
+                            }
+                            self.update();
+                            return false;
+                        }
+                    }
                     if self.audio_pages.multiple()
                         && c.hovered().is_some_and(|h| h.cmd == "expand:Audio")
                     {
@@ -1641,9 +1658,7 @@ impl App {
                 } else if i == BOARD && v.pressed.starts_with("arrange:") {
                     v.pressed.clear();
                     v.board.track(&mut f.draft["o"], c);
-                    let apply =
-                        c.mouse.0 >= 0. && c.mouse.0 <= c.w && c.mouse.1 > 67. && c.mouse.1 <= c.h;
-                    if let Some(id) = v.board.release(&mut f.draft["o"], apply) {
+                    if let Some(id) = v.board.drop_at(&mut f.draft["o"], c) {
                         f.tile = id;
                     }
                     v.window.set_cursor_icon(tao::window::CursorIcon::Grab);
@@ -2441,7 +2456,7 @@ fn component_inspector_render() {
     let mut p = config::defaults();
     p["Grid"]["sets"][0] = json!(components::CATALOG.iter().map(|c| c.id).collect::<Vec<_>>());
     let mut focus = Panel::new(detail("focus"), &events, &p);
-    focus.window.set_inner_size(LogicalSize::new(374., 420.));
+    focus.window.set_inner_size(LogicalSize::new(374., 306.));
     let mut tools = components::tools::Tools::default();
     tools.open("focus", &events.create_proxy());
     let data = json!({"o":p,"samples":{"focus":sources::preview_focus("25/5")}});
@@ -2450,9 +2465,9 @@ fn component_inspector_render() {
     focus.c.end(&focus.window).unwrap();
     for cmd in [
         "focus:focus",
-        "focus:skip",
+        "focus:quick:15",
         "focus:reset",
-        "focus:extend",
+        "focus:quick:25",
         "pin",
     ] {
         assert!(focus.c.hits.iter().any(|h| h.cmd == cmd));
@@ -2462,6 +2477,61 @@ fn component_inspector_render() {
             .c
             .export_test_frame(&std::path::Path::new(&dir).join("FocusPanel.png"));
     }
+    for (id, height, hit) in [
+        ("timer", 290., "quick:5"),
+        ("volume", 194., "level:0"),
+        ("mic", 194., "level:1"),
+        ("Audio", 188., "bluetooth"),
+    ] {
+        let mut panel = Panel::new(detail(id), &events, &p);
+        panel.window.set_inner_size(LogicalSize::new(374., height));
+        let mut t = components::tools::Tools::default();
+        t.active = id.into();
+        t.audio_reply(0, json!([{"level":40},{"level":61}]));
+        let d =
+            json!({"o":p,"audio":{"name":"vivo TWS 4","pct":40,"online":true,"status":"已连接"}});
+        panel.c.begin(&panel.window).unwrap();
+        let (_, h) = t.panel(&mut panel.c, &d, false);
+        assert_eq!(h, height);
+        panel.c.end(&panel.window).unwrap();
+        assert!(panel.c.hits.iter().any(|a| a.cmd == hit), "{id}");
+        assert_eq!(
+            panel
+                .c
+                .hits
+                .iter()
+                .filter(|h| h.cmd.starts_with("level:"))
+                .count(),
+            usize::from(t.audio())
+        );
+        if let Ok(dir) = std::env::var("DG_INSPECTOR_PREVIEW") {
+            panel
+                .c
+                .export_test_frame(&std::path::Path::new(&dir).join(format!("Panel-{id}.png")));
+        }
+    }
+    let mut board = Panel::new(BOARD, &events, &p);
+    board.window.set_inner_size(LogicalSize::new(960., 660.));
+    let mut draft = p.clone();
+    draft["Grid"]["sets"][0] = json!(["Clock", "days", "timer"]);
+    draft["Grid"]["args"]["days"] = json!("测试 2030-01-01");
+    let snapshot = json!({"o":draft,"organize":true});
+    board.c.begin(&board.window).unwrap();
+    grid::overview(&mut board.c, &snapshot, &mut board.board);
+    board.c.end(&board.window).unwrap();
+    let tile = board
+        .c
+        .hits
+        .iter()
+        .find(|h| h.cmd == "arrange:days")
+        .unwrap()
+        .b;
+    board.board.start(&draft, "days", tile, (tile[0], tile[1]));
+    board.c.mouse = (80., 35.);
+    board.board.drop_at(&mut draft, &board.c);
+    assert!(!grid::has(&draft, "days"));
+    assert_eq!(grid::arg(&draft, "days"), "测试 2030-01-01");
+    assert_eq!(grid::ids(&draft), &[json!("Clock"), json!("timer")]);
     let mut cal = Panel::new(CAL, &events, &p);
     cal.window.set_inner_size(LogicalSize::new(476., 566.));
     let example = format!("agenda_note:{}:1", chrono::Local::now().date_naive());
@@ -2548,6 +2618,11 @@ fn component_inspector_render() {
     }
     let mut d = d;
     d["samples"]["focus"] = sources::preview_focus("25/5");
+    d["samples"]["days"] = json!({"title":"1/2  旅行","sub":"2030-06-01","text":"还有 20 天"});
+    panel.form.draft["Grid"]["args"]["days"] = json!("旅行 2030-06-01");
+    panel.form.draft["ExtraDays"] = json!(["生日 2030-08-08"]);
+    d["samples"]["power"] =
+        json!({"text":"67% · 电池供电","sub":"低于 20% 自动节能","limit":20,"progress":0.67});
     panel.form.tab = 4;
     for width in [792., 440.] {
         panel.window.set_inner_size(LogicalSize::new(width, 646.));
@@ -2592,6 +2667,8 @@ fn component_inspector_render() {
                         ("RecentMemos", 0, 792)
                             | ("Clock", 1, 792)
                             | ("focus", 0, 792)
+                            | ("power", 0, 792)
+                            | ("days", 0, 792)
                             | ("work", 0, 440)
                             | ("Weather", 0, 792)
                     )

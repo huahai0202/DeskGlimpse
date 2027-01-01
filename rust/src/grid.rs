@@ -476,10 +476,20 @@ pub fn clear_blank_countdown(p: &mut V, old: &V) {
         && !old_day.is_empty()
         && ((name.is_empty() && day == old_day) || (day.is_empty() && name == old_name))
     {
-        p["Grid"]["args"]["days"] = json!("");
+        cycle_day(p, true);
     }
 }
 pub fn validate_fields(p: &V, old: &V) -> Result<(), &'static str> {
+    if has(p, "days")
+        && (arg(p, "days") != arg(old, "days")
+            || p["ExtraDays"] != old["ExtraDays"]
+            || p["AnnualEvent"] != old["AnnualEvent"])
+    {
+        let mut seen = std::collections::HashSet::new();
+        if countdowns(p).iter().any(|(date, _)| !seen.insert(*date)) {
+            return Err("此日期已有倒数日，请切换到该事件编辑或选择其他日期");
+        }
+    }
     for id in ["focus", "sit", "work", "days"] {
         if !has(p, id) || (has(old, id) && arg(p, id) == arg(old, id)) {
             continue;
@@ -507,16 +517,77 @@ pub fn validate_fields(p: &V, old: &V) -> Result<(), &'static str> {
 fn choices(id: &str) -> &'static [&'static str] {
     components::get(id).map_or(&[], |c| c.choices)
 }
+// The editable event stays in the legacy field so older settings remain readable.
+pub fn countdowns(p: &V) -> Vec<(chrono::NaiveDate, String)> {
+    let today = chrono::Local::now().date_naive();
+    std::iter::once(arg(p, "days"))
+        .chain(
+            p["ExtraDays"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(V::as_str),
+        )
+        .filter_map(|s| {
+            let (title, raw) = s.rsplit_once(' ')?;
+            let date = raw.parse().ok()?;
+            let d = if p["AnnualEvent"] == true {
+                crate::sources::annual_date(date, today)
+            } else {
+                date
+            };
+            (!title.trim().is_empty()).then(|| (d, title.trim().to_string()))
+        })
+        .collect()
+}
+
+pub fn cycle_day(p: &mut V, remove: bool) {
+    let current = arg(p, "days").to_string();
+    let mut others = p["ExtraDays"].as_array().cloned().unwrap_or_default();
+    if !remove && !current.trim().is_empty() {
+        others.push(json!(current));
+    }
+    p["Grid"]["args"]["days"] = if others.is_empty() {
+        json!("")
+    } else {
+        others.remove(0)
+    };
+    p["ExtraDays"] = json!(others);
+}
+
 pub fn set_countdown(p: &mut V, date: chrono::NaiveDate, title: Option<&str>) {
+    let valid_primary = part(p, "days:1").parse::<chrono::NaiveDate>().is_ok();
+    let mut other = p["ExtraDays"].as_array().cloned().unwrap_or_default();
+    let primary = arg(p, "days").to_owned();
+    let today = chrono::Local::now().date_naive();
+    let same = |spec: &str| {
+        spec.rsplit_once(' ')
+            .and_then(|(_, s)| s.parse().ok())
+            .is_some_and(|d| {
+                d == date
+                    || p["AnnualEvent"] == true && crate::sources::annual_date(d, today) == date
+            })
+    };
+    let selected = same(&primary);
+    other.retain(|s| !same(s.as_str().unwrap_or_default()));
     if let Some(title) = title {
         if !has(p, "days") {
             change(p, "add:days", &mut String::new());
         }
+        if !selected && valid_primary {
+            other.push(json!(primary));
+        }
         p["Grid"]["args"]["days"] = json!(format!("{} {date}", title.trim()));
-    } else {
-        p["Grid"]["args"]["days"] = json!("");
+    } else if selected {
+        p["Grid"]["args"]["days"] = if other.is_empty() {
+            json!("")
+        } else {
+            other.remove(0)
+        };
     }
+    p["ExtraDays"] = json!(other);
 }
+
 pub fn insert_at(p: &mut V, source: &str, target: &str, after: bool) -> bool {
     let list = ids(p);
     let (Some(from), Some(to)) = (
@@ -621,6 +692,20 @@ mod tests {
         set_countdown(&mut p, date, None);
         assert_eq!(arg(&p, "days"), "");
         assert_eq!(ids(&p), order);
+    }
+    #[test]
+    fn independent_countdown_dates() {
+        let mut p = config::defaults();
+        let a = "2030-01-01".parse().unwrap();
+        let b = "2030-12-31".parse().unwrap();
+        set_countdown(&mut p, a, Some("元旦"));
+        set_countdown(&mut p, b, Some("年末"));
+        assert_eq!(countdowns(&p).len(), 2);
+        cycle_day(&mut p, false);
+        assert_eq!(countdowns(&p)[0].0, a);
+        set_countdown(&mut p, b, Some("跨年"));
+        set_countdown(&mut p, a, None);
+        assert_eq!(countdowns(&p), vec![(b, "跨年".into())]);
     }
     #[test]
     fn module_badges_are_distinct() {

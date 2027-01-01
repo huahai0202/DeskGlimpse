@@ -22,7 +22,47 @@ pub fn badge(c: &mut Canvas, id: &str, x: f32, y: f32, side: f32, tint: u32) {
         side * 0.3,
         0x22_000000 | (color & 0xffffff),
     );
-    glyph(c, x + side / 2., y + side / 2., g, side * 0.55, color);
+    if matches!(id, "timer" | "focus") {
+        let p = |a: f32, b: f32| [x + side * a, y + side * b];
+        if id == "timer" {
+            c.segment(p(0.24, 0.24), p(0.76, 0.24), color);
+            c.segment(p(0.24, 0.76), p(0.76, 0.76), color);
+            for (a, b) in [(0.24, 0.76), (0.76, 0.24)] {
+                c.segment(
+                    p(a + 0.04 * (b - a), 0.25),
+                    p(b - 0.04 * (b - a), 0.75),
+                    color,
+                );
+            }
+            c.fill(
+                [x + side * 0.38, y + side * 0.66, side * 0.24, side * 0.08],
+                1.,
+                color,
+            );
+        } else {
+            for r in [0.28, 0.16] {
+                let size = side * r;
+                c.boxed(
+                    [
+                        x + side * 0.5 - size,
+                        y + side * 0.5 - size,
+                        size * 2.,
+                        size * 2.,
+                    ],
+                    size,
+                    0,
+                    color,
+                );
+            }
+            c.fill(
+                [x + side * 0.44, y + side * 0.44, side * 0.12, side * 0.12],
+                side * 0.06,
+                color,
+            );
+        }
+    } else {
+        glyph(c, x + side / 2., y + side / 2., g, side * 0.55, color);
+    }
 }
 fn options(c: &mut Canvas, [x, y, w, h]: Box4, labels: &[&str], selected: usize, prefix: &str) {
     c.boxed([x, y, w, h], 9., 0x60101c2b, 0x16ffffff);
@@ -409,14 +449,34 @@ fn inspector(
         if !fields(sel).is_empty() {
             draw_fields(c, p, sel, start, row, width);
             row += 76.;
-            if sel == "days" && !part(p, "days:1").is_empty() {
+            if sel == "days" {
+                let count = countdowns(p).len();
+                let step = (width + 4.) / 3.;
                 button(
                     c,
-                    [start, row, width, 32.],
-                    "clear_countdown",
-                    "清空倒数日",
-                    false,
+                    [start, row, step - 4., 32.],
+                    "add_countdown",
+                    "＋ 新增",
+                    true,
                 );
+                if count > 1 || count == 1 && part(p, "days:1").is_empty() {
+                    button(
+                        c,
+                        [start + step, row, step - 4., 32.],
+                        "next_countdown",
+                        &format!("切换 · {count}"),
+                        false,
+                    );
+                }
+                if !part(p, "days:1").is_empty() {
+                    button(
+                        c,
+                        [start + 2. * step, row, step - 4., 32.],
+                        "clear_countdown",
+                        "移除当前",
+                        false,
+                    );
+                }
                 row += 40.;
             }
         }
@@ -703,7 +763,7 @@ fn inspector(
         "ping" => "可自动检测网关，也可指定 IPv4",
         "net" if detail => "保存后开始采集所选网卡的流量",
         "net" => "箭头分别表示下载与上传",
-        "days" => "点日期框选择目标日期",
+        "days" => "每个日期一个事件，桌面滚轮切换",
         "capture" => "截图或录屏前可选择区域",
         "hotspot" => "连接信息由 Windows 管理",
         "Media" => "联网查词会向 LRCLIB 发送歌名和歌手",

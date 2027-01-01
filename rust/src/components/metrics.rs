@@ -145,10 +145,6 @@ pub(super) fn draw(
         data("title")
     };
     header(c, title);
-    if matches!(id, "volume" | "mic") {
-        c.icon([w - 20., 4., 16., 15.], '\u{e76c}', accent);
-        c.hit([0., 0., w, 22.], format!("expand:{id}"));
-    }
     let value = if id == "disk" && data("text").is_empty() {
         "正在读取磁盘…"
     } else if data("text").is_empty() {
@@ -160,6 +156,31 @@ pub(super) fn draw(
         c.song_text([1., y, w - 2., 23.], t, size, fg, true)
     };
     match id {
+        "power" => {
+            c.hit([0., 0., w, h], "power_settings");
+            line(c, 22., value, 15.);
+            c.song_text([0., 44., w, 18.], data("sub"), 11., muted, false);
+            if v["limit"].is_number() {
+                let pitch = (w + 3.) / 5.;
+                for (i, (n, label)) in [
+                    (0, "关"),
+                    (20, "20%"),
+                    (30, "30%"),
+                    (50, "50%"),
+                    (100, "常开"),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let b = [pitch * i as f32, 64., pitch - 3., 23.];
+                    if v["limit"] == *n {
+                        c.fill(b, 6., (accent & 0xffffff) | 0x55000000);
+                    }
+                    action(c, b, &format!("limit:{n}"), label);
+                }
+            }
+            progress(c, 0., h - 3.5, w);
+        }
         "volume" => {
             let pitch = (w + 4.) / 4.;
             for (i, (k, l)) in [

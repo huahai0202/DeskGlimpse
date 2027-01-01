@@ -11,7 +11,7 @@ pub fn switches(id: &str) -> &'static [(&'static str, &'static str)] {
         "sit" => &[("SitSound", "提醒时播放声音")],
         "days" => &[
             ("ShowEventDate", "显示目标日期"),
-            ("AnnualEvent", "每年重复"),
+            ("AnnualEvent", "所有倒数日每年重复"),
         ],
         "Clock" => &[
             ("Clock12", "12 小时制"),
@@ -65,6 +65,7 @@ pub fn link(id: &str) -> Option<(&'static str, &'static str)> {
         "net" => ("system:wifi", "选择 Wi-Fi 网络"),
         "hotspot" => ("system:hotspot", "热点名称、密码与频段"),
         "volume" | "mic" | "spectrum" => ("system:sound", "系统声音与设备"),
+        "power" => ("power_settings","打开 Windows 电源和电池设置"),
         "brightness" => ("system:display", "系统显示设置"),
         "clipboard" => ("system:clipboard", "系统剪贴板设置"),
         "Audio" | "Pad" => ("system:bluetooth", "蓝牙与设备"),
