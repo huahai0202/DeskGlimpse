@@ -68,7 +68,7 @@
 
 ## 可选的白灯电量服务
 
-首次使用[安装版](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.6.1/DeskGlimpse-Setup-4.6.1-x64.exe)时，可在「高级选项」启用黑武士 4 后台电量读取。已配置时自动隐藏该选项。下文手动注册与移除命令仅适用于免安装版。
+首次使用[安装版](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.6.2/DeskGlimpse-Setup-4.6.2-x64.exe)时，可在「高级选项」启用黑武士 4 后台电量读取。已配置时自动隐藏该选项。下文手动注册与移除命令仅适用于免安装版。
 
 主程序按普通用户权限启动。白灯模式下，内置的 Windows 服务 `DeskGlimpseBattery` 使用 LocalSystem 权限访问已安装的飞智过滤驱动，启动类型为自动。它每约 3 秒查询一次匹配的手柄，只向 HKLM 的易失性注册表项 `SYSTEM\CurrentControlSet\Services\DeskGlimpseBattery\Live` 写入时间戳、估算百分比和接电标志。同机用户可读这些值。服务不接收客户端命令，不接触天气凭据。停止服务后清除读数，主程序也会忽略超过 9 秒的旧数据，继续尝试原有读取方式。
 
