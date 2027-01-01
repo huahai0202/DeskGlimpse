@@ -13,14 +13,11 @@ $obj = (New-Item -ItemType Directory -Path "$out\obj" -Force).FullName
 $icon = (Get-Item "$PSScriptRoot\../rust/assets/DeskGlimpse.ico").FullName
 $battery = "$obj\DeskGlimpse-Battery-x64.msi"
 
-function Build-Package($name, $path) {
-    & "$WixBin/candle.exe" -nologo -arch x64 "-dVersion=$version" "-dExe=$exe" "-dIcon=$icon" "-dBattery=$battery" -out "$obj\$name.wixobj" "$PSScriptRoot\$name.wxs"
-    if ($LASTEXITCODE) { throw "candle failed for $name" }
-    & "$WixBin/light.exe" -nologo -ext "$WixBin/WixUIExtension.dll" -cultures:zh-cn -spdb -out $path "$obj\$name.wixobj"
-    if ($LASTEXITCODE) { throw "light failed for $name" }
-}
+& "$WixBin/candle.exe" -nologo -arch x64 "-dVersion=$version" "-dExe=$exe" "-dIcon=$icon" -out "$obj\Battery.wixobj" "$PSScriptRoot\Battery.wxs"
+if ($LASTEXITCODE) { throw "candle failed for Battery" }
+& "$WixBin/light.exe" -nologo -ext "$WixBin/WixUIExtension.dll" -cultures:zh-cn -spdb -out $battery "$obj\Battery.wixobj"
+if ($LASTEXITCODE) { throw "light failed for Battery" }
 
-Build-Package Battery $battery
 $net = "$env:windir\Microsoft.NET\Framework64\v4.0.30319"
 $gzip = "$obj\app.gz"
 $stream = [IO.Compression.GZipStream]::new([IO.File]::Create($gzip),[IO.Compression.CompressionLevel]::Optimal)

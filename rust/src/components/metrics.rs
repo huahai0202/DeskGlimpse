@@ -124,12 +124,6 @@ pub(super) fn draw(
         return;
     }
     if id == "spectrum" && v.is_array() {
-        if v.as_array()
-            .is_some_and(|a| a.iter().all(|v| v.as_f64() == Some(0.)))
-        {
-            header(c, name(id));
-            c.song_text([1., 23., w - 2., 23.], "等待系统声音", 13., fg, false);
-        }
         let top = if p["SpectrumTitle"] == true {
             header(c, name(id));
             25.
@@ -372,6 +366,20 @@ pub(super) fn draw(
 fn bars(c: &Canvas, v: &V, [x, y, w, h]: Box4, color: u32, centered: bool) {
     if let Some(a) = v.as_array() {
         let step = w / a.len().max(1) as f32;
+        if a.iter().all(|n| n.as_f64().unwrap_or_default() <= 0.) {
+            let diameter = (step * 0.2).min(3.).min(h.max(0.));
+            let ink = (color & 0xffffff) | (((color >> 24) / 3) << 24);
+            let cy = y + if centered { h / 2. } else { h - diameter / 2. };
+            for i in 0..a.len() {
+                let cx = x + (i as f32 + 0.36) * step;
+                c.fill(
+                    [cx - diameter / 2., cy - diameter / 2., diameter, diameter],
+                    diameter / 2.,
+                    ink,
+                );
+            }
+            return;
+        }
         for (i, n) in a.iter().enumerate() {
             let len = (n.as_f64().unwrap_or(0.).clamp(0., 1.) as f32 * h).max(2.);
             c.fill(

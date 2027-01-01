@@ -323,6 +323,53 @@ pub fn save(p: &V) -> Res<()> {
     }
     binary("OptionsV4", serde_json::to_vec(&stored).unwrap()).map_err(|_| "无法保存设置")
 }
+// Apply the showcase layout only on first launch. Older profiles inherit
+// the original missing-field defaults and keep their own page boundaries.
+fn first_run() -> V {
+    let mut p = defaults();
+    p["Grid"]["sets"][0] = json!([
+        "Clock", "Audio", "Weather", "net", "RecentMemos", "days", "holiday", "spectrum", "Media",
+        "capture", "disk", "perf", "ping", "volume", "sit", "Pad", "hotspot", "timer", "focus", "codex",
+        "clipboard", "uptime", "temp", "work", "brightness", "mic", "year"
+    ]);
+    p["Grid"]["breaks"] = json!([9, 20]);
+    p["Grid"]["style"][0] = json!({
+        "Audio":{"bgColor":4,"bgOpacity":0,"color":4},
+        "Clock":{"bgColor":0,"bgOpacity":0,"color":4,"size":2},
+        "Media":{"bgColor":4,"bgOpacity":5,"color":3},
+        "RecentMemos":{"bgColor":3,"bgOpacity":5,"color":4,"span":0},
+        "Weather":{"bgColor":4,"bgOpacity":0,"color":4,"size":2,"span":0},
+        "brightness":{"bgColor":0,"bgOpacity":0},
+        "days":{"bgColor":3,"bgOpacity":5,"color":4},
+        "focus":{"span":0},
+        "holiday":{"bgColor":3,"bgOpacity":5,"color":4},
+        "net":{"color":4},
+        "spectrum":{"bgColor":0,"bgOpacity":0,"color":3},
+        "volume":{"size":1}
+    });
+    p["Scale"] = json!(105);
+    p["Radius"] = json!(18);
+    p["ClockSeconds"] = json!(true);
+    p["MemoRows"] = json!(6);
+    p["SpectrumMirror"] = json!(true);
+    p
+}
+
+#[test]
+fn first_run_layout_is_valid_and_complete() {
+    let mut p = first_run();
+    crate::grid::unify(&mut p);
+    assert!(valid(&p).is_ok());
+    assert!(crate::grid::valid(&p["Grid"]));
+    assert_eq!(crate::grid::breaks(&p), Some(vec![9, 20]));
+    let ids = crate::grid::ids(&p);
+    assert_eq!(ids.len(), crate::components::CATALOG.len());
+    for component in crate::components::CATALOG {
+        assert!(ids.iter().any(|id| id == component.id));
+    }
+    assert_eq!(p["Grid"]["args"], json!({}));
+}
+
 pub fn load() -> V {
     let hk = RegKey::predef(HKEY_CURRENT_USER);
     if hk.open_subkey(r"Software\DeskGlimpse").is_err()
@@ -377,10 +424,12 @@ pub fn load() -> V {
                 p[n] = defaults()[n].clone()
             }
         }
+    } else {
+        p = first_run();
     }
     crate::grid::unify(&mut p);
     if valid(&p).is_err() {
-        p = defaults()
+        p = first_run()
     }
     p["Startup"] = json!(startup());
     p
