@@ -216,6 +216,12 @@ impl Edit {
 }
 fn bounds(k: &str) -> (i64, i64, &'static str) {
     match k {
+        "LightStep" => (1, 20, "%"),
+        "ClipRows" => (1, 8, "条"),
+        "VolumeStep" => (1, 20, "%"),
+        "TimerMinutes" => (1, 99, "分"),
+        "PingSeconds" => (5, 120, "秒"),
+        "MemoRows" => (1, crate::calendar::MAX_ROWS, "条"),
         "Scale" => (70, 160, "%"),
         "Speed" => (50, 200, "%"),
         "Transparency" | "CalendarTransparency" => (0, 75, "%"),
@@ -244,6 +250,7 @@ fn general_actions(c: &mut Canvas, x: f32, y: f32, restore: bool) {
 }
 #[derive(Default)]
 pub struct Form {
+    pub section: usize,
     pub tile: String,
     pub calendar: crate::calendar::Calendar,
     pub stats: String,
@@ -442,6 +449,68 @@ impl Form {
             self.transition = Some((std::time::Instant::now(), cmd.into(), self.tab))
         }
         match op {
+            "section" => {
+                self.section = i.min(2);
+                if !self.pinned {
+                    self.pos = 0.;
+                }
+                return "";
+            }
+            "cliptype" if i <= 2 => self.draft["ClipType"] = json!(i),
+            "preset" => {
+                if let Some((id, n)) = k.split_once(':')
+                    && let Ok(ix) = n.parse::<usize>()
+                    && let Some(&(_, spec)) = crate::components::quick::presets(id).get(ix)
+                {
+                    self.draft["Grid"]["args"][id] = json!(spec);
+                }
+            }
+            "adapter" if k.len() <= 262 => self.draft["Grid"]["args"]["net"] = json!(k),
+            "drive" if k.len() == 1 && k.as_bytes()[0].is_ascii_uppercase() => {
+                let mut drives: Vec<_> = crate::grid::arg(&self.draft, "disk")
+                    .to_ascii_uppercase()
+                    .chars()
+                    .filter(char::is_ascii_uppercase)
+                    .collect();
+                let drive = k.as_bytes()[0] as char;
+                if drives.contains(&drive) {
+                    drives.retain(|d| *d != drive);
+                } else {
+                    drives.push(drive);
+                }
+                drives.sort_unstable();
+                drives.dedup();
+                if drives.is_empty() {
+                    self.note = "至少选择一个盘符".into();
+                    return "";
+                }
+                self.draft["Grid"]["args"]["disk"] = json!(
+                    drives
+                        .iter()
+                        .map(char::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                );
+            }
+            "step" => {
+                let Some((key, direction)) = k.rsplit_once(':') else {
+                    return "";
+                };
+                let value = crate::grid::part(&self.draft, key);
+                let delta = if direction == "up" { 1 } else { -1 };
+                let new = if key.starts_with("work:") {
+                    let time =
+                        chrono::NaiveTime::parse_from_str(value, "%H:%M").unwrap_or_default();
+                    (time + chrono::Duration::minutes(15 * delta))
+                        .format("%H:%M")
+                        .to_string()
+                } else {
+                    (value.parse::<i64>().unwrap_or(1) + delta)
+                        .clamp(1, 480)
+                        .to_string()
+                };
+                crate::grid::set_part(&mut self.draft, key, &new);
+            }
             "details"
                 if crate::grid::has(&self.draft, k)
                     && crate::components::get(k)
@@ -450,13 +519,15 @@ impl Form {
             {
                 self.tile = k.into();
                 self.transition = None;
-                self.tab = if k == "Weather" { 2 } else { 1 };
+                self.tab = if k == "Weather" { 2 } else { 4 };
+                self.section = 2;
                 self.pos = 0.;
                 return "";
             }
             "grid" => {
                 crate::grid::change(&mut self.draft, k, &mut self.tile);
-                if k.starts_with("add:") {
+                if k.starts_with("add:") || k.starts_with("remove:") {
+                    self.section = 0;
                     self.locate_tile = true;
                 }
                 if !self.pinned && k.starts_with("add") {
@@ -464,6 +535,7 @@ impl Form {
                 }
             }
             "tile" => {
+                self.section = 0;
                 self.tile = s(&crate::grid::ids(&self.draft)[i]).into();
                 if !self.pinned {
                     self.pos = 0.;
@@ -496,7 +568,7 @@ impl Form {
                 self.draft["OffsetY"] = json!(0);
             }
             "tab" => {
-                self.locate_tile = i == 4 && matches!(self.tab, 1 | 2);
+                self.locate_tile = i == 4 && !self.tile.is_empty();
                 self.tab = i;
                 self.pos = 0.;
                 return "";
@@ -509,7 +581,20 @@ impl Form {
                 self.locate_tile = true;
                 self.pos = 0.;
             }
-            "toggle" => self.draft[k] = json!(self.draft[k] != true),
+            "toggle" => {
+                if k.starts_with("Perf")
+                    && self.draft[k] == true
+                    && ["PerfCpu", "PerfMemory", "PerfGpu"]
+                        .iter()
+                        .filter(|&&key| self.draft[key] == true)
+                        .count()
+                        == 1
+                {
+                    self.note = "至少显示一项性能指标".into();
+                    return "";
+                }
+                self.draft[k] = json!(self.draft[k] != true);
+            }
             "theme" if i < THEMES.len() => self.draft["Theme"] = json!(i),
             "tone" => self.draft["Tone"] = json!(k),
             "dec" | "inc" => {
@@ -584,9 +669,7 @@ impl Form {
         c.text([x + 44., y + 2., w - 58., 42.], title, 14., ACC, true, -1);
         let end = x + w - 17.;
         for (i, &(key, label)) in items.iter().enumerate() {
-            let pitch = if self.tab == 1 {
-                41.
-            } else if self.tab == 0 && items.len() == 3 {
+            let pitch = if self.tab == 0 && items.len() == 3 {
                 62.
             } else {
                 47.
@@ -771,7 +854,7 @@ impl Form {
         {
             pos = slot(*old) + (pos - slot(*old)) * self.progress();
         }
-        let step = ((width - 119.) / 4.).clamp(78., 100.);
+        let step = ((width - 119.) / 4.).clamp(65., 100.);
         c.boxed([x, 54., step * 4. + 6., 41.], 12., 0x37101b2b, 0x21ffffff);
         c.fill([x + 3. + step * pos, 57., step, 35.], 9., 0x434894cd);
         for (i, (tab, label, icon)) in [
@@ -790,9 +873,16 @@ impl Form {
             if !selected && inside(b, c.mouse) {
                 c.fill(b, 9., 0x14ffffff)
             }
-            c.icon([a + step / 2. - 29., 67., 20., 15.], icon, col);
+            if step >= 77. {
+                c.icon([a + step / 2. - 29., 67., 20., 15.], icon, col);
+            }
             c.text(
-                [a + step / 2. - 3., 57., 36., 35.],
+                [
+                    a + step / 2. - if step >= 77. { 3. } else { 14. },
+                    57.,
+                    36.,
+                    35.,
+                ],
                 label,
                 14.,
                 col,
@@ -801,7 +891,7 @@ impl Form {
             );
             c.hit(b, format!("tab:{tab}"))
         }
-        if matches!(self.tab, 1 | 2) {
+        if self.tab == 2 {
             button(
                 c,
                 [x + width - 106., 58., 106., 33.],
@@ -841,7 +931,14 @@ impl Form {
                 self.pos = crate::grid::scroll_to(&self.draft, &self.tile, view);
                 y = top - self.pos;
             }
-            y = crate::grid::editor(c, &self.draft, &self.tile, x, y, width, [top, view]);
+            y = crate::grid::editor(
+                c,
+                &self.draft,
+                &self.tile,
+                [x, y, width],
+                [top, view],
+                (d, frame, self.section),
+            );
         } else if self.tab == 0 {
             let (a, b) = crate::grid::draw(None, d, frame, true);
             let scale = self.draft["Scale"].as_f64().unwrap_or(100.) as f32 / 100.;
@@ -918,84 +1015,6 @@ impl Form {
                 card_h,
             );
             y = b + card_h;
-        } else if self.tab == 1 {
-            if self.tile == "Audio" {
-                self.card(
-                    c,
-                    [x, y, width],
-                    "蓝牙耳机",
-                    '\u{e7f6}',
-                    &[("AudioName", "显示名称"), ("HeadSeconds", "刷新间隔")],
-                    145.,
-                );
-                y += 145.;
-            } else if self.tile == "Pad" {
-                self.card(
-                    c,
-                    [x, y, width],
-                    "手柄",
-                    '\u{e7fc}',
-                    &[
-                        ("PadName", "显示名称"),
-                        ("PadSeconds", "刷新间隔"),
-                        ("ShowMode", "显示手柄模式与连接方式"),
-                    ],
-                    186.,
-                );
-                y += 186.;
-            } else {
-                self.card(
-                    c,
-                    [x, y, width],
-                    "同步歌词",
-                    '\u{e8d6}',
-                    &[
-                        ("Lyrics", "显示歌词 · 优先读取 FLAC 内嵌歌词"),
-                        ("TwoLines", "双行显示 · 当前句和下一句"),
-                        ("OnlineLyrics", "允许向 LRCLIB 发送歌名和歌手查找歌词"),
-                    ],
-                    246.,
-                );
-                y += 169.;
-                c.text([x + 17., y, 92., 34.], "音乐文件夹", 13., WHITE, false, -1);
-                c.tip(
-                    [x + 17., y, 92., 34.],
-                    "",
-                    "读取本层 FLAC 内嵌歌词，留空跳过",
-                );
-                let folder = s(&self.draft["MusicDir"]).to_owned();
-                self.field(
-                    c,
-                    [x + 110., y, width - 127., 34.],
-                    "MusicDir",
-                    if folder.is_empty() {
-                        "粘贴 FLAC 所在目录，留空跳过"
-                    } else {
-                        &folder
-                    },
-                );
-                y += 41.;
-                let status = if self.draft["Lyrics"] != true {
-                    "支持逐字高亮和逐行同步"
-                } else if d["lyrics"] == true {
-                    s(&d["lyricSource"])
-                } else if d["media"]["timeline"]["duration"].is_null() {
-                    "等待播放器提供歌曲时间轴"
-                } else if self.draft["OnlineLyrics"] == true {
-                    "暂未匹配歌词 · 联网查询在保存后启用"
-                } else {
-                    "未匹配到内嵌同步歌词"
-                };
-                c.text(
-                    [x + 17., y, width - 34., 26.],
-                    status,
-                    12.,
-                    MUTED,
-                    false,
-                    -1,
-                );
-                y += 36.;
-            }
         } else if self.tab == 5 {
             let l = x + 17.;
             let r = w - l;
@@ -1237,50 +1256,45 @@ impl Form {
             self.card(
                 c,
                 [x, y, width],
-                "天气显示",
+                "实况与预警",
                 '\u{e753}',
                 &[
-                    ("Daily", "显示今日高低温"),
                     ("WeatherMinutes", "实况刷新间隔"),
-                    ("RainChart", "未来两小时雨强 · 每柱 5 分钟"),
-                ],
-                196.,
-            );
-            y += 210.;
-            self.card(
-                c,
-                [x, y, width],
-                "气象预警与降温",
-                '\u{e7ba}',
-                &[
-                    ("Warnings", "显示气象预警"),
                     ("PriorityPulse", "橙色、红色预警图标呼吸闪烁"),
-                    ("Cooling", "明日降温提醒"),
-                    ("CoolingDegrees", "降温达到"),
                 ],
-                244.,
+                151.,
             );
-            y += 258.;
+            y += 165.;
             self.card(
                 c,
                 [x, y, width],
-                "降雨提醒",
+                "提醒阈值",
                 '\u{e7ed}',
                 &[
-                    ("Alerts", "未来 3 小时有雨时提醒"),
-                    ("Threshold", "降雨概率阈值"),
+                    ("CoolingDegrees", "明日降温幅度"),
+                    ("Threshold", "未来 3 小时降雨概率"),
                 ],
-                175.,
+                257.,
             );
-            c.text(
-                [l, y + 133., ww, 27.],
-                "北京时间 · 每 5 分钟检查，每两小时最多提醒一次",
-                12.,
-                MUTED,
-                false,
-                -1,
-            );
-            y += 175.
+            c.fill([l, y + 145., ww, 1.], 0., LINE);
+            for (i, note) in [
+                "降雨检查使用北京时间，每 5 分钟检查一次。",
+                "每两小时最多提醒一次。",
+                "如需启用灰色选项，请在「功能」中打开对应开关。",
+            ]
+            .iter()
+            .enumerate()
+            {
+                c.text(
+                    [l, y + 157. + i as f32 * 28., ww, 26.],
+                    note,
+                    12.,
+                    MUTED,
+                    false,
+                    -1,
+                );
+            }
+            y += 257.;
         }
         c.pop();
         self.max = (y + self.pos - top - view + 6.).max(0.);
@@ -1375,6 +1389,48 @@ mod tests {
             assert_eq!(draft["Grid"], p["Grid"]);
         }
         assert_eq!(p["Theme"], 0);
+    }
+    #[test]
+    fn component_controls_roundtrip() {
+        let base = config::defaults();
+        for component in crate::components::CATALOG {
+            let mut f = Form::new(&base);
+            let id = component.id;
+            for &(key, _) in crate::components::quick::switches(id) {
+                assert!(base[key].is_boolean(), "{key}");
+                f.action(&format!("toggle:{key}"));
+                let next = config::draft(&base, &f.msg(), false).unwrap();
+                assert_ne!(next[key], base[key], "{key}");
+                f.action(&format!("toggle:{key}"));
+            }
+            if let Some((key, _, _)) = crate::components::quick::number(id) {
+                f.action(&format!("inc:{key}"));
+                let next = config::draft(&base, &f.msg(), false).unwrap();
+                assert_eq!(next[key], base[key].as_i64().unwrap() + 1);
+            }
+        }
+        let mut f = Form::new(&base);
+        f.action("step:focus:0:up");
+        assert_eq!(crate::grid::arg(&f.draft, "focus"), "26/5");
+        f.action("step:work:1:down");
+        assert_eq!(crate::grid::arg(&f.draft, "work"), "09:00-17:45");
+        f.action("drive:D");
+        assert_eq!(crate::grid::arg(&f.draft, "disk"), "C,E");
+    }
+    #[test]
+    fn memo_row_limits() {
+        let p = config::defaults();
+        let mut f = Form::new(&p);
+        assert_eq!(f.draft["MemoRows"], 5);
+        for (cmd, expected) in [("dec:MemoRows", 1), ("inc:MemoRows", 10)] {
+            for _ in 0..12 {
+                f.action(cmd);
+            }
+            let draft = config::draft(&p, &f.msg(), false).unwrap();
+            assert_eq!(draft["MemoRows"], expected);
+        }
+        f.draft["MemoRows"] = json!(11);
+        assert!(config::valid(&f.draft).is_err());
     }
     #[test]
     fn independent_transparency() {

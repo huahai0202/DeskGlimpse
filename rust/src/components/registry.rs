@@ -24,7 +24,7 @@ pub const CATALOG: &[Component] = &[
         help: "",
         default: "",
         fields: &[],
-        choices: &["隐藏预警", "显示预警"],
+        choices: &[],
         wide: false,
         natural: 144.,
         fixed_width: true,

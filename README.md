@@ -1,30 +1,32 @@
 <p align="center">
-  <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v4.5.3 · Windows 11 原生 Rust 透明桌面组件">
+  <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v4.6.0 · Windows 11 原生 Rust 透明桌面组件">
 </p>
 
 <p align="center">
-  <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.5.3/DeskGlimpse-Setup-4.5.3-x64.exe"><img src="docs/setup.svg" width="220" alt="下载中文安装版 EXE"></a>
+  <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.6.0/DeskGlimpse-Setup-4.6.0-x64.exe"><img src="docs/setup.svg" width="220" alt="下载中文安装版 EXE"></a>
   <a href="https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse.exe"><img src="docs/download.svg" width="220" alt="下载单文件版 EXE"></a>
 </p>
 
 <p align="center">
-  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.5.3">v4.5.3 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">运行说明</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
+  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.6.0">v4.6.0 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">运行说明</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
 </p>
 
 **DeskGlimpse** 是一款适用于 Windows 11 的透明桌面工具。你可以把时间、天气和设备电量放在第一页，把番茄钟和系统性能放在第二页，也可以只留一个音乐播放器。滚动鼠标滚轮即可翻页。
 
-**[下载安装版（Windows x64）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.5.3/DeskGlimpse-Setup-4.5.3-x64.exe)** · [下载免安装版](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.5.3/DeskGlimpse.exe) · [更新说明与 SHA-256 校验值](https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.5.3)
+**[下载安装版（Windows x64）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.6.0/DeskGlimpse-Setup-4.6.0-x64.exe)** · [下载免安装版](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.6.0/DeskGlimpse.exe) · [更新说明与 SHA-256 校验值](https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.6.0)
 
 双击单个 EXE 即可运行。界面由 Rust、Win32、Direct2D 和 DirectWrite 实现，无需 WebView2 或 .NET。主程序使用普通权限，可选的手柄电量服务也集成在同一文件中。
 
-## v4.5.3 更新（含 v4.5.1 和 v4.5.2）
+<p align="center">
+  <img src="docs/desktop-4.6.0.png" width="460" alt="DeskGlimpse 双列桌面布局，展示时间、耳机电量、天气、网速、备忘清单、倒数日和双语歌词">
+</p>
 
-- **同步歌词**　从浏览器视频切回音乐时，播放器会重新匹配歌词，修复需要切歌才能显示的问题。双行模式下，时间戳相同的原文和译文上下排列、同时换句。没有译文时，第二行预览下一句。
-- **全部备忘**　月历中点击「＋」即可为同一天添加多条备忘。桌面列表覆盖所有日期，优先显示今天和未来的事项。一次最多显示五行，滚动条隐藏，鼠标停在列表上可滚动浏览。点方框标记完成，点正文定位到月历。
-- **倒数日**　编辑已有倒数日时，清空名称并保存即可移除事件，保留桌面组件。
-- **多窗口**　不同组件的详情面板可以同时打开、分别移动。切换焦点时面板保持打开，点击图钉可让支持置顶的面板留在其他窗口上方。
-- **剪贴板**　面板支持置顶，打开期间自动刷新。图片记录显示缩略图和尺寸，点击记录即可重新复制。
-- **亮度与 Codex 额度**　亮度面板移除了重叠的刷新和置顶按钮，打开期间约每 4 秒检测一次。Codex 额度组件在桌面可见时每分钟自动更新所选账号的额度。
+## v4.6.0 更新
+
+- **组件设置**　27 个组件统一使用实时预览，按需显示「功能」「外观」「高级」。天气提醒开关集中在「功能」，详细页可调整城市、刷新间隔、预警闪烁和提醒阈值。
+- **月历与备忘**　放大月历，点击顶部的「备忘清单」可按日期查看计划，筛选待办、已完成或过往事项。桌面「全部备忘」可设置同时显示 1–10 条，默认 5 条。
+- **实时网速**　点击 Wi-Fi 打开 Windows 可用网络列表，也可以在组件设置中指定监测的网卡。
+- **音乐播放器**　改善从哔哩哔哩切回椒盐音乐时歌词偶尔空白的问题，等待时间轴时隐藏提示文字。
 
 > **备忘兼容性**　新版可读取旧备忘。添加同日多条备忘或标记完成后，请避免在 v4.5.0 及更早版本中编辑备忘，以免丢失条目或完成状态。
 
@@ -44,7 +46,7 @@
 | 日程与天气 | 时间与日期、天气与气温、全部备忘、倒数日、下班倒计时、休假倒计时 |
 | 设备与音频 | 蓝牙耳机、手柄、音乐播放器、输出音量、麦克风、音频频谱 |
 | 专注与时间 | 计时器、番茄钟、久坐提醒、时间进度、开机时长 |
-| 网络与系统 | 实时网速、网络延迟、移动热点、系统性能、硬件温度、磁盘空间 |
+| 网络与系统 | 实时网速（点 Wi-Fi 打开系统可用网络列表）、网络延迟、移动热点、系统性能、硬件温度、磁盘空间 |
 | 桌面工具 | 剪贴板、屏幕亮度、截图与录屏 |
 | 开发工具 | Codex 额度 |
 
@@ -53,7 +55,7 @@
 ## 快速上手
 
 1. 启动程序，按 <kbd>Win</kbd> + <kbd>D</kbd> 查看桌面。右键组件打开「设置」或退出。
-2. 在「组件」里添加、移除或拖动排序。选中卡片可调整样式，点击「仅显示此项」可单独显示一个组件。
+2. 在「组件」里添加、移除或拖动排序。选中卡片即可预览，在「功能」中设置参数，在「外观」中调整样式。「高级」按需显示。点击「仅显示此项」可单独显示一个组件。
 3. 点击「展开整理」管理页面。将组件拖到目标页，点击「完成整理」，再按 <kbd>Ctrl</kbd> + <kbd>S</kbd> 保存。
 4. 在「外观」调整字体、缩放和透明度，在「布局」调整显示器、位置和间距，在「通用」管理登录启动、节能和动画。
 5. 点击日期打开月历，选中一天可写备忘、设置休息日或倒数日。全部备忘支持同日多条、滚动浏览和勾选完成。
@@ -65,12 +67,12 @@
 ## 音乐与设备
 
 - **音乐播放**　通过 Windows 媒体会话显示封面、歌名和艺人，可切歌、暂停或拖动进度条。播放器未开放的操作会变灰。
-- **同步歌词**　在「组件 → 音乐播放器 → 歌词设置」中指定 FLAC 目录，支持逐字高亮及单行、双行显示。联网匹配需另行开启，开启后本地未匹配的歌名和歌手会发送到 LRCLIB。
-- **设备电量**　选中蓝牙耳机或手柄，进入「设备设置」自定义名称。设备连接时图标渐亮，充电时电量条显示流光。
+- **同步歌词**　在「组件 → 音乐播放器 → 高级」中指定 FLAC 目录，支持逐字高亮及单行、双行显示。联网匹配需另行开启，开启后本地未匹配的歌名和歌手会发送到 LRCLIB。
+- **设备电量**　选中蓝牙耳机或手柄，进入「高级」自定义名称。设备连接时图标渐亮，充电时电量条显示流光。
 
 ## 一个程序，两种运行方式
 
-**安装版**　退出桌面程序，运行 DeskGlimpse-Setup-4.5.3-x64.exe。安装向导使用 .NET Framework 4.8，默认按当前用户安装。旧 MSI 版请先卸载或选择不同目录。新版可通过 Windows「已安装的应用」修复或卸载。
+**安装版**　退出桌面程序，运行 DeskGlimpse-Setup-4.6.0-x64.exe。安装向导使用 .NET Framework 4.8，默认按当前用户安装。旧 MSI 版请先卸载或选择不同目录。新版可通过 Windows「已安装的应用」修复或卸载。
 
 **免安装版**　双击 `DeskGlimpse.exe` 以普通权限显示桌面组件。时钟、天气、音乐、耳机和手柄 DInput 模式都可直接使用。
 
@@ -79,7 +81,7 @@
 ## 配置和风天气
 
 1. 在[和风控制台](https://console.qweather.com/project)创建项目，添加 **API KEY** 类型的凭据。按需启用下表中的接口。可参阅[项目与凭据说明](https://dev.qweather.com/docs/configuration/project-and-key/)。
-2. 从[控制台设置](https://console.qweather.com/setting)复制个人 **API Host**，在组件的 **设置 → 组件 → 天气与气温 → 天气设置** 中填写 Host 和 API Key，点击 **测试连接**。
+2. 从[控制台设置](https://console.qweather.com/setting)复制个人 **API Host**，在组件的 **设置 → 组件 → 天气与气温 → 高级 → 天气设置** 中填写 Host 和 API Key，点击 **测试连接**。
 3. 输入城市名或拼音，点击 **搜索** 并选中结果，再点击 **保存**。默认地点是安徽宣州，也可输入 `名称,纬度,经度`，例如 `宣州,30.94658,118.7495`。
 
 | 需要的功能 | 在和风控制台启用 |
@@ -102,7 +104,7 @@
 | **气象预警** | 按级别排列，红色和橙色优先，图标可开启呼吸动画 | 点击预警展开透明详情，再点同一条收起，点击其他预警可切换。超过三条可展开查看全部，解除或到期后自动移除。点击单条预警右侧的 × 可移除，在「设置 → 通用」可恢复当前地点已移除的有效预警。 |
 | **明日降温** | 明日最高温比今天低至少 5°C，阈值可调 | 点击关闭当天的降温提醒 |
 
-这些功能可在 **设置 → 组件 → 天气与气温 → 天气设置** 中分别开关。提醒只显示在组件内，不发送系统通知。
+在 **设置 → 组件 → 天气与气温 → 功能** 中切换今日高低温、降水趋势、气象预警、降雨提醒和降温提醒。在 **高级 → 天气设置** 中调整刷新间隔、预警闪烁和提醒阈值。提醒只显示在组件内，不发送系统通知。
 
 <details>
 <summary><strong>刷新频率和数据来源</strong></summary>

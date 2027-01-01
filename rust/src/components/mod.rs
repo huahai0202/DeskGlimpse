@@ -7,7 +7,8 @@ mod forecast;
 mod memos;
 mod metrics;
 mod player;
-mod quick;
+pub(crate) mod quick;
+
 mod runtime;
 pub mod tools;
 pub use battery::device_name;
@@ -116,7 +117,6 @@ impl Component {
             Source::Media if p["Lyrics"] == true => 1 + usize::from(p["TwoLines"] == true),
             Source::Pad => usize::from(p["ShowMode"] == true),
             Source::Slow(_, Probe::Ping) => usize::from(p["Grid"]["chatgptLatency"] == true),
-            Source::Weather => usize::from(p["Warnings"] == true),
             _ => 0,
         }
     }
@@ -127,7 +127,6 @@ impl Component {
                 p["TwoLines"] = (j == 2).into();
             }
             Source::Slow(_, Probe::Ping) => p["Grid"]["chatgptLatency"] = (j == 1).into(),
-            Source::Weather => p["Warnings"] = (j == 1).into(),
             Source::Pad => p["ShowMode"] = (j == 1).into(),
             _ => {}
         }

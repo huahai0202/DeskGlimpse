@@ -1168,3 +1168,22 @@ impl Canvas {
         }
     }
 }
+
+#[cfg(test)]
+impl Canvas {
+    pub fn export_test_frame(&self, path: &std::path::Path) {
+        let d = self.dib.as_ref().unwrap();
+        let image = image::RgbImage::from_fn(self.w as u32, self.h as u32, |x, y| {
+            let pixel = unsafe {
+                GetPixel(
+                    d.dc,
+                    (x as f32 * self.dpi) as i32,
+                    (y as f32 * self.dpi) as i32,
+                )
+            }
+            .0;
+            image::Rgb([pixel as u8, (pixel >> 8) as u8, (pixel >> 16) as u8])
+        });
+        image.save(path).unwrap();
+    }
+}

@@ -246,6 +246,65 @@ fn draw_tile(c: &mut Canvas, d: &V, frame: usize, preview: bool, tile: &Tile<'_>
     c.tr = tr;
 }
 
+pub(super) fn preview_tile(c: &mut Canvas, d: &V, id: &str, frame: usize, [x, y, w, h]: Box4) {
+    let mut preview;
+    let d = if id == "RecentMemos" {
+        preview = d.clone();
+        preview["organize"] = json!(true);
+        if let Some(rows) = preview["memos"].as_array_mut() {
+            rows.truncate(3);
+        }
+        &preview
+    } else {
+        d
+    };
+    let Some(mut tile) = layout(d)
+        .1
+        .into_iter()
+        .flat_map(|page| page.tiles)
+        .find(|t| t.id == id)
+    else {
+        c.text(
+            [x, y, w, h],
+            if id == "Media" {
+                "等待播放媒体"
+            } else {
+                "暂无内容"
+            },
+            12.,
+            MUTED,
+            false,
+            0,
+        );
+        return;
+    };
+    if !components::get(id).unwrap().fixed_width && id != "Media" {
+        let min = components::get(id).unwrap().natural + tile.inset * 2.;
+        tile.w = tile.w.min((w / tile.z).max(min));
+    }
+    let z = (w / (tile.w * tile.z)).min(h / (tile.h * tile.z)).min(1.);
+    tile.x = 0.;
+    tile.y = 0.;
+    let before = (
+        c.tr,
+        c.font.clone(),
+        c.shadow,
+        c.hits.len(),
+        c.mouse,
+        c.clip_y,
+    );
+    c.mouse = (-1., -1.);
+    c.tr = [
+        x + (w - tile.w * tile.z * z) / 2.,
+        y + (h - tile.h * tile.z * z) / 2.,
+        z,
+    ];
+    draw_tile(c, d, frame, true, &tile);
+    c.hits.truncate(before.3);
+    c.clip_y = before.5;
+    (c.tr, c.font, c.shadow, c.mouse) = (before.0, before.1, before.2, before.4);
+}
+
 pub(super) fn board_size(count: usize, w: f32, h: f32, pw: f32, ph: f32) -> (usize, f32) {
     let mut best = (1, 0.);
     for cols in 1..=count {

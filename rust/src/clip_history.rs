@@ -79,7 +79,7 @@ fn thumbnail(data: &DataPackageView) -> Option<(Thumbnail, String)> {
         format!("{width} × {height}"),
     ))
 }
-fn history(copy: Option<&str>, images: &mut Images) -> windows::core::Result<V> {
+fn history(copy: Option<&str>, images: &mut Images, filter: u64) -> windows::core::Result<V> {
     if !Clipboard::IsHistoryEnabled()? {
         return Ok(json!({"note":"请先按 Win + V 开启系统剪贴板历史"}));
     }
@@ -108,9 +108,10 @@ fn history(copy: Option<&str>, images: &mut Images) -> windows::core::Result<V> 
             };
         }
         let Ok(data) = item.Content() else { continue };
-        let label = if data
-            .Contains(&StandardDataFormats::Bitmap()?)
-            .unwrap_or(false)
+        let label = if filter != 1
+            && data
+                .Contains(&StandardDataFormats::Bitmap()?)
+                .unwrap_or(false)
         {
             if let Some((image, size)) = thumbnail(&data) {
                 images.insert(id.clone(), image);
@@ -118,15 +119,19 @@ fn history(copy: Option<&str>, images: &mut Images) -> windows::core::Result<V> 
             } else {
                 "图片 · 无法预览".into()
             }
-        } else if data
-            .Contains(&StandardDataFormats::Text()?)
-            .unwrap_or(false)
+        } else if filter != 2
+            && data
+                .Contains(&StandardDataFormats::Text()?)
+                .unwrap_or(false)
         {
             let Ok(t) = data.GetTextAsync().and_then(|op| op.get()) else {
                 continue;
             };
             preview(&t.to_string())
         } else {
+            if filter != 0 {
+                continue;
+            }
             "其他格式".into()
         };
         rows.push(json!({"id":id,"name":if label.is_empty(){"空白文本"}else{&label}}));
@@ -136,14 +141,14 @@ fn history(copy: Option<&str>, images: &mut Images) -> windows::core::Result<V> 
     }
     Ok(json!({"rows":rows,"note":note}))
 }
-pub fn read(copy: Option<&str>) -> (V, Images) {
+pub fn read(copy: Option<&str>, filter: u64) -> (V, Images) {
     let fallback = || json!({"note":"系统剪贴板不可用，请按 Win + V 检查"});
     // The Windows clipboard API rejects a multithreaded apartment (0x8000001D).
     if unsafe { RoInitialize(RO_INIT_SINGLETHREADED) }.is_err() {
         return (fallback(), Images::new());
     }
     let mut images = Images::new();
-    let result = history(copy, &mut images);
+    let result = history(copy, &mut images, filter);
     unsafe { RoUninitialize() };
     (result.unwrap_or_else(|_| fallback()), images)
 }

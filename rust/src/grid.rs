@@ -7,12 +7,12 @@ use crate::{
 };
 #[cfg(test)]
 use editor::symbol;
-pub use editor::{badge, compact_style, editor, global_background, pin_inspector, scroll_to};
+pub use editor::{badge, editor, global_background, pin_inspector, scroll_to};
 pub use layout::{BoardMotion, draw, init_pages, overview, paginate, wheel};
 #[cfg(test)]
 use layout::{FOOTER, board_size, layout};
 
-use crate::components::{self, CATALOG, Component};
+use crate::components::{self, CATALOG};
 pub fn name(id: &str) -> &'static str {
     components::get(id).map_or("", |c| c.name)
 }

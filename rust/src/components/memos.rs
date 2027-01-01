@@ -9,7 +9,7 @@ pub(super) fn height(data: &V) -> f32 {
     if n == 0 && crate::grid::ids(&data["o"]).len() > 1 && data["organize"] != true {
         0.
     } else {
-        MEMO_ROW * n.clamp(1, crate::calendar::ROWS) as f32
+        MEMO_ROW * n.max(1) as f32
     }
 }
 pub(super) fn draw(
@@ -31,7 +31,7 @@ pub(super) fn draw(
     let dark = col == INK;
     let accent = if dark { 0xff075989 } else { ACC };
     let right = w;
-    for row in list(&data["memos"]).iter().take(crate::calendar::ROWS) {
+    for row in list(&data["memos"]) {
         let b = [0., y, w, MEMO_ROW];
         let [ox, oy, z] = c.tr;
         let hover = inside([ox, oy + y * z, w * z, MEMO_ROW * z], c.mouse);

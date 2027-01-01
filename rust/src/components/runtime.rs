@@ -1,15 +1,36 @@
 //! Connect registered sources to window state. Settings previews never commit worker configuration.
 use crate::{App, Msg, SETTINGS, V, components, grid, json, lyrics, media, now, sources, ui};
+use chrono::Datelike;
 use std::thread;
 impl App {
     pub(crate) fn component_samples(&self) -> V {
         let mut samples = self.samples.values.clone();
         // The date picker previews changes before the saved worker configuration changes.
+        let now = chrono::Local::now();
         if grid::has(&self.p, "days") {
-            samples["days"] = sources::countdown_day(
-                grid::arg(&self.p, "days"),
-                chrono::Local::now().date_naive(),
-            );
+            let mut spec = grid::arg(&self.p, "days").to_string();
+            if self.p["AnnualEvent"] == true
+                && let Some((name, date)) = spec.rsplit_once(' ')
+                && let Ok(date) = date.parse()
+            {
+                spec = format!("{name} {}", sources::annual_date(date, now.date_naive()));
+            }
+            samples["days"] = sources::countdown_day(&spec, now.date_naive());
+        }
+        if grid::has(&self.p, "work") {
+            if self.p["WeekdaysOnly"] == true && now.weekday().number_from_monday() > 5 {
+                samples["work"] = json!({"text":"周末休息"});
+            } else if self.views[SETTINGS].is_some() {
+                samples["work"] = sources::schedule(grid::arg(&self.p, "work"), now.time());
+            }
+        }
+        if self.views[SETTINGS].is_some() {
+            if grid::has(&self.p, "focus")
+                && (samples["focus"].is_null()
+                    || grid::arg(&self.p, "focus") != grid::arg(&self.saved, "focus"))
+            {
+                samples["focus"] = sources::preview_focus(grid::arg(&self.p, "focus"));
+            }
         }
         self.tools[crate::detail("brightness")].samples(&self.p, &mut samples);
         for tool in self.tools.iter().filter(|t| t.audio()) {

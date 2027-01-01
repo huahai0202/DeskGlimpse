@@ -294,7 +294,17 @@ pub(super) fn draw(
     } else {
         "预览"
     };
-    c.song_text([0., 24., w - 48., 20.], s(&row["label"]), 12., fg, true);
+    c.song_text(
+        [0., 24., w - 48., 20.],
+        if data["o"]["CodexPrivate"] == true {
+            "已隐藏账号"
+        } else {
+            s(&row["label"])
+        },
+        12.,
+        fg,
+        true,
+    );
     let tag = [w - 46., 24., 46., 20.];
     c.fill(
         tag,

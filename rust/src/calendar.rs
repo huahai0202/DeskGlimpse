@@ -1,3 +1,4 @@
+mod history;
 use crate::paint::*;
 use chinese_lunisolar_calendar::LunisolarDate;
 use chrono::{Datelike, Duration, Local, NaiveDate};
@@ -187,7 +188,10 @@ struct Memo {
     done: bool,
 }
 type Notes = BTreeMap<NaiveDate, Vec<Memo>>;
-pub const ROWS: usize = 5;
+pub const MAX_ROWS: i64 = 10;
+pub fn memo_rows(p: &crate::V) -> usize {
+    p["MemoRows"].as_i64().unwrap_or(5).clamp(1, MAX_ROWS) as usize
+}
 
 fn decode_day(value: &crate::V) -> Option<Vec<Memo>> {
     if let Some(text) = value.as_str() {
@@ -238,6 +242,7 @@ fn encode_notes(notes: &Notes) -> Vec<u8> {
 }
 #[derive(Default)]
 pub struct Calendar {
+    history: history::History,
     pub picking: bool,
     pub event_name: Option<String>,
     pub event_error: bool,
@@ -261,7 +266,7 @@ thread_local! {
     // The desktop can show notes before the calendar window has ever been opened.
     static RECENT: std::cell::RefCell<Option<(NaiveDate, crate::V)>> = const { std::cell::RefCell::new(None) };
 }
-pub fn recent(offset: &mut usize) -> (crate::V, usize) {
+pub fn recent(offset: &mut usize, p: &crate::V) -> (crate::V, usize) {
     let today = Local::now().date_naive();
     RECENT.with_borrow_mut(|cache| {
         if cache.as_ref().is_none_or(|(day, _)| *day != today) {
@@ -270,9 +275,26 @@ pub fn recent(offset: &mut usize) -> (crate::V, usize) {
             *cache = Some((today, cal.all_rows(today)));
         }
         let rows = cache.as_ref().unwrap().1.as_array().unwrap();
-        *offset = (*offset).min(rows.len().saturating_sub(ROWS));
+        let limit = memo_rows(p);
+        let cutoff = today.to_string();
+        let mut rows: Vec<_> = rows
+            .iter()
+            .filter(|r| p["MemoDone"] != false || r["done"] != true)
+            .filter(|r| p["MemoPast"] != false || crate::ui::s(&r["date"]) >= cutoff.as_str())
+            .collect();
+        if p["MemoOldest"] == true {
+            rows.sort_by_key(|r| crate::ui::s(&r["date"]));
+        }
+        *offset = (*offset).min(rows.len().saturating_sub(limit));
         (
-            crate::V::Array(rows.iter().skip(*offset).take(ROWS).cloned().collect()),
+            crate::V::Array(
+                rows.iter()
+                    .skip(*offset)
+                    .take(limit)
+                    .copied()
+                    .cloned()
+                    .collect(),
+            ),
             rows.len(),
         )
     })
@@ -332,6 +354,7 @@ impl Calendar {
         ))
     }
     pub fn jump(&mut self, date: NaiveDate, picking: bool) {
+        self.history.open = false;
         self.event_name = None;
         self.picking = picking;
         let today = Local::now().date_naive();
@@ -502,9 +525,30 @@ impl Calendar {
         self.delta += amount;
         let steps = self.delta.trunc() as i32;
         self.delta = self.delta.fract();
+        if self.history.open {
+            self.history.scroll(-steps.clamp(-12, 12));
+            return steps != 0;
+        }
         steps != 0 && self.step(-steps.clamp(-12, 12), Local::now().date_naive())
     }
+    pub fn in_history(&self) -> bool {
+        self.history.open
+    }
     pub fn action(&mut self, cmd: &str) {
+        if cmd == "memo_history" {
+            self.delta = 0.;
+            self.slide = None;
+            self.history = history::History::opened();
+            return;
+        }
+        if self.history.open {
+            if cmd.starts_with("day:") {
+                self.history.open = false;
+            } else {
+                self.agenda_action(cmd);
+                return;
+            }
+        }
         if cmd == "event_edit" {
             if let Some((d, memo)) = self.chosen() {
                 self.event_name = Some(
@@ -591,6 +635,10 @@ fn memo_bar(c: &Canvas, [x, y, w, h]: Box4, selected: bool) {
 fn ease(t: f32) -> f32 {
     1. - (1. - t.clamp(0., 1.)).powi(3)
 }
+pub fn panel_size(aw: f32, ah: f32) -> (f32, f32) {
+    (476f32.min(aw), 566f32.min(ah))
+}
+
 pub fn draw(
     c: &mut Canvas,
     state: &mut Calendar,
@@ -615,13 +663,38 @@ pub fn draw(
     let h = c.h;
     crate::ui::panel_background(c, w, h, options);
     c.hit([0., 0., w, 53.], "drag");
+    if state.history.open {
+        state.draw_agenda(c, pinned, today);
+        return;
+    }
     crate::ui::pin(c, w - 204., pinned);
-    let title_box = [12., 8., (w - 220.).min(158.), 38.];
+    if !state.picking && state.event_name.is_none() {
+        let width = if w >= 456. { 78. } else { 42. };
+        crate::ui::button(
+            c,
+            [w - 212. - width, 12., width, 30.],
+            "memo_history",
+            if width > 60. {
+                "备忘清单"
+            } else {
+                "清单"
+            },
+            false,
+        );
+    }
+    let title_box = [12., 8., (w - 258.).min(158.), 38.];
     c.hit(title_box, "picker");
     if inside(title_box, c.mouse) {
         c.fill(title_box, 9., 0x18a8d9ff)
     }
-    c.text([20., 8., w - 225., 38.], &title, 18., WHITE, true, -1);
+    c.text(
+        [20., 8., (w - 271.).min(158.), 38.],
+        &title,
+        20.,
+        WHITE,
+        true,
+        -1,
+    );
     for (i, (cmd, txt)) in [
         ("back", "‹"),
         ("today", "今天"),
@@ -710,7 +783,7 @@ pub fn draw(
         c.text(
             [13. + cw * i as f32, 51., cw, 24.],
             day,
-            12.,
+            14.,
             if i >= 5 { ACC } else { MUTED },
             false,
             0,
@@ -1012,6 +1085,7 @@ fn grid(
     let month = state.months.get(month_id(page));
     let rh = height / (month.days.len() / 7) as f32;
     let cw = (c.w - 26.) / 7.;
+    let scale = (cw / 53.).min(rh / 47.).clamp(1., 1.2);
     for (i, cell) in month.days.iter().enumerate() {
         let d = cell.date;
         let x = 13. + cw * (i % 7) as f32;
@@ -1066,11 +1140,18 @@ fn grid(
             WHITE
         };
         if !rest {
-            c.text([x, y + 1., cw, rh * 0.5], &cell.number, 15., fg, true, 0);
+            c.text(
+                [x, y + 1., cw, rh * 0.5],
+                &cell.number,
+                15. * scale,
+                fg,
+                true,
+                0,
+            );
         } else {
             // Keep the holiday and its date together, leaving the lunar label and memo visible.
             let tint = 0xff84d7ff;
-            let bar = [x + 4., y + 2., cw - 8., (rh * 0.44).min(22.)];
+            let bar = [x + 4., y + 2., cw - 8., (rh * 0.44).min(22. * scale)];
             let bg = if active {
                 INK
             } else if other {
@@ -1083,7 +1164,7 @@ fn grid(
             c.text(
                 [bar[0] + 2., bar[1], bar[2] * 0.55, bar[3]],
                 &cell.number,
-                14.,
+                14. * scale,
                 color,
                 true,
                 0,
@@ -1091,7 +1172,7 @@ fn grid(
             c.text(
                 [bar[0] + bar[2] * 0.56, bar[1], bar[2] * 0.38, bar[3]],
                 "休",
-                11.,
+                11. * scale,
                 color,
                 true,
                 0,
@@ -1100,7 +1181,7 @@ fn grid(
         c.text(
             [x, y + rh * 0.46, cw, rh * 0.37],
             &cell.lunar,
-            10.5,
+            10.5 * scale,
             if active {
                 INK
             } else if other {
@@ -1321,10 +1402,34 @@ fn browse_notes_window_and_day() {
     assert_eq!(cal.editing, Some((today, 8)));
     RECENT.set(Some((today, cal.all_rows(today))));
     let mut offset = 100;
-    let (rows, n) = recent(&mut offset);
+    let (rows, n) = recent(&mut offset, &crate::config::defaults());
     assert_eq!((offset, n), (3, 8));
     assert_eq!(rows.as_array().unwrap().len(), 5);
     assert_eq!(rows[4]["text"], "7");
+    offset = 100;
+    let (rows, _) = recent(&mut offset, &serde_json::json!({"MemoRows":1}));
+    assert_eq!(offset, 7);
+    assert_eq!(rows[0]["text"], "7");
+    let (rows, _) = recent(&mut offset, &serde_json::json!({"MemoRows":10}));
+    assert_eq!(offset, 0);
+    assert_eq!(rows.as_array().unwrap().len(), 8);
+    let past = (today - Duration::days(1)).to_string();
+    RECENT.set(Some((
+        today,
+        serde_json::json!([
+            {"date":today.to_string(),"done":true,"index":0},
+            {"date":today.to_string(),"done":false,"index":1},
+            {"date":past,"done":false,"index":0}
+        ]),
+    )));
+    let (rows, n) = recent(
+        &mut offset,
+        &serde_json::json!({"MemoDone":false,"MemoPast":false}),
+    );
+    assert_eq!(n, 1);
+    assert_eq!(rows[0]["index"], 1);
+    let (rows, _) = recent(&mut offset, &serde_json::json!({"MemoOldest":true}));
+    assert_eq!(rows[0]["date"], past);
     RECENT.set(None);
 }
 #[test]

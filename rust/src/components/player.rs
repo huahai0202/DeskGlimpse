@@ -17,7 +17,8 @@ fn karaoke(
     let top = y - 4. - row * count as f32;
     let clip = c.clip_y;
     c.clip([4., top, w - 8., row * count as f32]);
-    if let Some(i) = crate::lyrics::current(&lines, ms) {
+    let current = crate::lyrics::current(&lines, ms);
+    if let Some(i) = current.filter(|&i| !lines[i].text.is_empty()) {
         let active = &lines[i];
         let until = lines.get(i + 1).map_or(end, |l| l.start);
         let span = (260. / c.speed).min(((until - active.start) as f32 * 0.55).max(1.));
@@ -46,11 +47,30 @@ fn karaoke(
         );
         if double && let Some(translation) = active.translation.as_deref() {
             c.lyric_line(rect(1.), translation, col, accent, 0.82, None);
-        } else if double && let Some(next) = lines.get(i + 1) {
+        } else if double
+            && let Some(next) = lines[i + 1..].iter().find(|line| !line.text.is_empty())
+        {
             c.lyric_line(rect(1.), next, col, accent, 0.58 * (1. - slide), None);
         }
-    } else if double && let Some(next) = lines.first() {
-        c.lyric_line([4., top + row, w - 8., row], next, col, accent, 0.58, None);
+    } else {
+        // A blank timestamp is a rest. Preview the upcoming real cue
+        // without highlighting it early or treating it as a translation.
+        let start = current.map_or(0, |i| i + 1);
+        if let Some(next) = lines[start..].iter().find(|line| !line.text.is_empty()) {
+            c.lyric_line([4., top, w - 8., row], next, col, accent, 0.62, None);
+            if double && let Some(translation) = next.translation.as_deref() {
+                c.lyric_line(
+                    [4., top + row, w - 8., row],
+                    translation,
+                    col,
+                    accent,
+                    0.48,
+                    None,
+                );
+            }
+        } else {
+            c.text([4., top, w - 8., row], "尾奏", 11.5, accent, false, 0);
+        }
     }
     c.pop();
     c.clip_y = clip;
@@ -224,6 +244,23 @@ pub(super) fn draw(
                     accent,
                     playing,
                 );
+            } else if o["Lyrics"] == true {
+                let retry = data["lyricMiss"] == true;
+                let message = if retry {
+                    "未匹配同步歌词 · 点击重试"
+                } else {
+                    "正在匹配歌词…"
+                };
+                let rect = [
+                    4.,
+                    y - 4. - LYRIC_ROW * if o["TwoLines"] == true { 2. } else { 1. },
+                    w - 8.,
+                    LYRIC_ROW,
+                ];
+                c.text(rect, message, 11.5, accent, false, 0);
+                if !preview && retry {
+                    c.hit(rect, "lyric_retry");
+                }
             }
             c.fill(
                 [line[0], y - height / 2., line[2], height],

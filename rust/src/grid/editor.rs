@@ -64,9 +64,28 @@ fn draw_fields(c: &mut Canvas, p: &V, id: &str, x: f32, y: f32, w: f32) {
             c.hit(b, "pick_countdown");
             continue;
         }
+        if id != "days" {
+            let middle = [left + 28., y + 28., width - 56., 34.];
+            button(
+                c,
+                [left, y + 28., 26., 34.],
+                &format!("step:{id}:{i}:down"),
+                "−",
+                false,
+            );
+            button(
+                c,
+                [left + width - 26., y + 28., 26., 34.],
+                &format!("step:{id}:{i}:up"),
+                "＋",
+                false,
+            );
+            c.text(middle, values[i], 12., WHITE, true, 0);
+            c.hit(middle, format!("edit:part:{id}:{i}"));
+            continue;
+        }
         let empty = values[i].is_empty();
         let placeholder = match (id, i) {
-            ("work", _) => "HH:MM",
             ("days", 0) => "输入名称",
             _ => "1–480",
         };
@@ -234,38 +253,23 @@ pub fn global_background(c: &mut Canvas, p: &V, x: f32, y: f32, w: f32) -> f32 {
     );
     height
 }
-fn inspector(c: &mut Canvas, p: &V, sel: &str, x: f32, y: f32, w: f32) -> f32 {
-    let &Component {
-        name: title,
-        help,
-        default,
-        ..
-    } = components::get(sel).unwrap();
-    let chat = sel == "ping" && p["Grid"]["chatgptLatency"] == true;
-    let help = if chat {
-        "chatgpt.com · HTTPS · 每 10 秒"
-    } else {
-        help
-    };
-    let editable = !chat && (!default.is_empty() || matches!(sel, "days" | "ping"));
-    let quick = choices(sel);
-    let split_fields = !fields(sel).is_empty();
-    let base = if split_fields {
-        325.
-    } else if editable {
-        316.
-    } else if !help.is_empty() {
-        277.
-    } else {
-        248.
-    };
-    let base = base + 40.;
-    let height = base + if quick.is_empty() { 0. } else { 42. };
-    let edge = x + w - 15.;
+fn inspector(
+    c: &mut Canvas,
+    p: &V,
+    sel: &str,
+    [x, y, w]: [f32; 3],
+    (d, frame, section): (&V, usize, usize),
+) -> f32 {
+    use components::quick::{link, number, switches};
+    let component = components::get(sel).unwrap();
+    let title = component.name;
     let start = x + 15.;
-    let field = start + 76.;
-    let fw = edge - field;
-    c.boxed([x, y, w, height + 43.], 15., 0x65101b2b, 0x28ffffff);
+    let edge = x + w - 15.;
+    let width = w - 30.;
+    let field = start + 72.;
+    let fw = width - 72.;
+    let height = 444.;
+    c.boxed([x, y, w, height], 16., 0x77101b2b, 0x30ffffff);
     let col = style(p, sel, "color");
     badge(c, sel, start, y + 13., 32., COLORS[col]);
     c.text(
@@ -290,7 +294,11 @@ fn inspector(c: &mut Canvas, p: &V, sel: &str, x: f32, y: f32, w: f32) -> f32 {
             if inside(b, c.mouse) {
                 c.fill(b, 7., if i == 2 { 0x30ff776d } else { 0x19ffffff })
             }
-            c.hit(b, format!("grid:{key}:{sel}"));
+            c.tip(
+                b,
+                format!("grid:{key}:{sel}"),
+                ["上移", "下移", "移除组件"][i],
+            );
         }
         glyph(
             c,
@@ -307,121 +315,412 @@ fn inspector(c: &mut Canvas, p: &V, sel: &str, x: f32, y: f32, w: f32) -> f32 {
             },
         );
     }
-    c.fill([start, y + 57., w - 30., 1.], 0., LINE);
-    for (i, label) in [
-        "占宽",
-        "大小",
-        "内容色",
-        "内容不透明度",
-        "背景色",
-        "背景不透明度",
-    ]
-    .iter()
-    .enumerate()
+    let bg = if d["dark"] == true {
+        0xffd6e3f2
+    } else {
+        0x66050e1c
+    };
+    c.boxed([start, y + 55., width, 99.], 12., bg, LINE);
+    super::layout::preview_tile(c, d, sel, frame, [start + 8., y + 62., width - 16., 85.]);
+    let advanced = component.details().is_some()
+        || matches!(
+            sel,
+            "net" | "disk" | "ping" | "RecentMemos" | "clipboard" | "Clock" | "volume" | "spectrum"
+        );
+    let tabs: &[&str] = if advanced {
+        &["功能", "外观", "高级"]
+    } else {
+        &["功能", "外观"]
+    };
+    let section = if section < tabs.len() { section } else { 0 };
+    options(c, [start, y + 166., width, 34.], tabs, section, "section");
+    let mut row = y + 210.;
+    if section == 1 {
+        for (i, label) in [
+            "占宽",
+            "大小",
+            "文字颜色",
+            "文字不透明度",
+            "背景颜色",
+            "背景不透明度",
+        ]
+        .iter()
+        .enumerate()
+        {
+            c.text(
+                [start, row + i as f32 * 32., 70., 30.],
+                label,
+                11.5,
+                MUTED,
+                false,
+                -1,
+            );
+        }
+        options(
+            c,
+            [field, row, fw, 30.],
+            &["半行", "整行"],
+            style(p, sel, "span"),
+            &format!("grid:span:{sel}"),
+        );
+        options(
+            c,
+            [field, row + 32., fw, 30.],
+            &["小", "中", "大"],
+            style(p, sel, "size"),
+            &format!("grid:size:{sel}"),
+        );
+        for i in 0..2 {
+            let cy = row + 79. + i as f32 * 64.;
+            style_controls(c, p, sel, i, [field, cy, fw], [field, cy + 32., fw]);
+        }
+        button(
+            c,
+            [start, y + 405., width, 29.],
+            &format!("grid:reset:{sel}"),
+            "恢复默认外观",
+            false,
+        );
+        return height;
+    }
+    let detail = section == 2;
+    if !detail {
+        if sel == "clipboard" {
+            options(
+                c,
+                [start, row, width, 32.],
+                &["全部", "文字", "图片"],
+                p["ClipType"].as_u64().unwrap_or(0) as usize,
+                "cliptype",
+            );
+            row += 42.;
+        }
+        let quick = choices(sel);
+        if !quick.is_empty() {
+            options(
+                c,
+                [start, row, width, 32.],
+                quick,
+                component.selection(p),
+                &format!("grid:quick:{sel}"),
+            );
+            row += 40.;
+        }
+        if !fields(sel).is_empty() {
+            draw_fields(c, p, sel, start, row, width);
+            row += 76.;
+            if sel == "days" && !part(p, "days:1").is_empty() {
+                button(
+                    c,
+                    [start, row, width, 32.],
+                    "clear_countdown",
+                    "清空倒数日",
+                    false,
+                );
+                row += 40.;
+            }
+        }
+        if sel == "disk" {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn GetLogicalDrives() -> u32;
+            }
+            let drives = unsafe { GetLogicalDrives() };
+            let saved = arg(p, sel).to_ascii_uppercase();
+            c.text(
+                [start, row, width, 24.],
+                "监测磁盘 · 可多选",
+                12.,
+                MUTED,
+                false,
+                -1,
+            );
+            row += 29.;
+            let mut count = 0;
+            for (i, letter) in ('A'..='Z').enumerate() {
+                let checked = saved.contains(letter);
+                if drives & (1 << i) == 0 && !checked {
+                    continue;
+                }
+                let pitch = (width + 5.) / 6.;
+                let b = [
+                    start + (count % 6) as f32 * pitch,
+                    row + (count / 6) as f32 * 34.,
+                    pitch - 5.,
+                    29.,
+                ];
+                button(
+                    c,
+                    b,
+                    &format!("drive:{letter}"),
+                    &format!("{letter}:"),
+                    checked,
+                );
+                count += 1;
+            }
+            row += ((count + 5) / 6) as f32 * 34.;
+        }
+        if sel == "ping" && p["Grid"]["chatgptLatency"] != true {
+            let b = [start, row, width, 34.];
+            c.input_surface(b);
+            let target = arg(p, sel);
+            c.song_text(
+                [start + 10., row, width - 20., 34.],
+                if target.is_empty() {
+                    "自动检测网关 · 可填 IPv4"
+                } else {
+                    target
+                },
+                12.,
+                WHITE,
+                false,
+            );
+            c.hit(b, "edit:extra:ping");
+            row += 44.;
+        }
+        for &(key, label) in switches(sel) {
+            let b = [start, row, width, 35.];
+            if inside(b, c.mouse) {
+                c.fill(b, 8., 0x14ffffff);
+            }
+            c.text(
+                [start + 3., row, width - 48., 35.],
+                label,
+                13.,
+                WHITE,
+                false,
+                -1,
+            );
+            let on = p[key] == true;
+            c.fill(
+                [edge - 39., row + 8., 36., 19.],
+                10.,
+                if on { ACC } else { 0x45ffffff },
+            );
+            c.fill(
+                [edge - if on { 19. } else { 36. }, row + 11., 13., 13.],
+                7.,
+                if on { INK } else { WHITE },
+            );
+            c.hit(b, format!("toggle:{key}"));
+            row += 36.;
+        }
+    }
+    if let Some((key, label, unit)) = number(sel)
+        && (sel == "ping") == detail
     {
         c.text(
-            [start, y + 69. + i as f32 * 36., 76., 34.],
+            [start + 3., row, width - 136., 32.],
             label,
-            11.5,
+            12.,
+            WHITE,
+            false,
+            -1,
+        );
+        button(
+            c,
+            [edge - 131., row, 30., 32.],
+            &format!("dec:{key}"),
+            "−",
+            false,
+        );
+        let b = [edge - 98., row, 65., 32.];
+        c.input_surface(b);
+        c.text(b, &format!("{} {unit}", p[key]), 12., WHITE, true, 0);
+        c.hit(b, format!("edit:{key}"));
+        button(
+            c,
+            [edge - 30., row, 30., 32.],
+            &format!("inc:{key}"),
+            "＋",
+            false,
+        );
+        row += 42.;
+    }
+    if detail && sel == "disk" {
+        c.text(
+            [start, row, width, 28.],
+            "自定义盘符 · 用逗号分隔",
+            12.,
             MUTED,
             false,
             -1,
         );
-    }
-    options(
-        c,
-        [field, y + 69., fw, 34.],
-        &["半行", "整行"],
-        style(p, sel, "span"),
-        &format!("grid:span:{sel}"),
-    );
-    options(
-        c,
-        [field, y + 105., fw, 34.],
-        &["小", "中", "大"],
-        style(p, sel, "size"),
-        &format!("grid:size:{sel}"),
-    );
-    for row in 0..2 {
-        let cy = y + 158. + row as f32 * 72.;
-        style_controls(c, p, sel, row, [field, cy, fw], [field, cy + 36., fw]);
-    }
-    let form_y = y + 40.;
-    if split_fields {
-        draw_fields(c, p, sel, start, form_y + 250., w - 30.);
-    } else if !help.is_empty() {
-        c.fill([start, form_y + 245., w - 30., 1.], 0., LINE);
+        let b = [start, row + 32., width, 34.];
+        c.input_surface(b);
         c.song_text(
-            [start, form_y + 248., w - 28., 25.],
-            help,
-            11.,
+            [start + 9., row + 32., width - 18., 34.],
+            arg(p, sel),
+            13.,
+            WHITE,
+            false,
+        );
+        c.hit(b, "edit:extra:disk");
+        row += 76.;
+    }
+    if !detail && !components::quick::presets(sel).is_empty() {
+        let choices = components::quick::presets(sel);
+        let labels = choices.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+        let current = choices
+            .iter()
+            .position(|(_, spec)| *spec == arg(p, sel))
+            .unwrap_or(usize::MAX);
+        options(
+            c,
+            [start, row, width, 34.],
+            &labels,
+            current,
+            &format!("preset:{sel}"),
+        );
+        row += 44.;
+    }
+    if detail && sel == "net" {
+        let names = crate::ui::list(&d["samples"]["net"]["interfaces"]);
+        let current = arg(p, "net");
+        let index = names.iter().position(|n| n == current).map_or(0, |i| i + 1);
+        let next = |i: usize| if i == 0 { "" } else { s(&names[i - 1]) };
+        c.text([start, row, width, 26.], "监测网卡", 12., MUTED, false, -1);
+        row += 29.;
+        button(
+            c,
+            [start, row, 32., 32.],
+            &format!(
+                "adapter:{}",
+                next((index + names.len()) % (names.len() + 1))
+            ),
+            "‹",
+            false,
+        );
+        button(
+            c,
+            [edge - 32., row, 32., 32.],
+            &format!("adapter:{}", next((index + 1) % (names.len() + 1))),
+            "›",
+            false,
+        );
+        c.text(
+            [start + 35., row, width - 70., 32.],
+            if current.is_empty() {
+                "全部网卡"
+            } else {
+                current
+            },
+            12.,
+            WHITE,
+            true,
+            0,
+        );
+        row += 42.;
+        if !current.is_empty() {
+            button(
+                c,
+                [start, row, width, 30.],
+                "adapter:",
+                "恢复全部网卡",
+                false,
+            );
+            row += 38.;
+        }
+    }
+    if detail && matches!(sel, "Audio" | "Pad" | "Media") {
+        let (key, label, empty) = match sel {
+            "Audio" => ("AudioName", "耳机显示名称", "使用设备名称"),
+            "Pad" => ("PadName", "手柄显示名称", "使用默认名称"),
+            _ => ("MusicDir", "本地歌词 · FLAC 文件夹", "粘贴文件夹路径"),
+        };
+        c.text([start, row, width, 26.], label, 12., MUTED, false, -1);
+        row += 28.;
+        let b = [start, row, width, 34.];
+        c.input_surface(b);
+        let value = s(&p[key]);
+        c.song_text(
+            [start + 9., row, width - 18., 34.],
+            if value.is_empty() { empty } else { value },
+            12.,
+            if value.is_empty() { MUTED } else { WHITE },
+            false,
+        );
+        c.hit(b, format!("edit:{key}"));
+        row += 45.;
+        if sel == "Media" {
+            let status = if d["lyrics"] == true {
+                s(&d["lyricSource"])
+            } else {
+                "读取所选文件夹内的内嵌歌词"
+            };
+            c.song_text([start, row, width, 26.], status, 12., MUTED, false);
+            row += 32.;
+        }
+    }
+    if detail
+        && sel == "Weather"
+        && let Some(label) = component.details()
+    {
+        button(
+            c,
+            [start, row, width, 34.],
+            &format!("details:{sel}"),
+            label,
+            false,
+        );
+        row += 43.;
+    }
+    if detail == advanced
+        && let Some((cmd, label)) = link(sel)
+    {
+        button(c, [start, row, width, 34.], cmd, label, false);
+        row += 43.;
+    }
+    if detail && sel == "RecentMemos" {
+        button(
+            c,
+            [start, row, width, 34.],
+            "memo_history",
+            "查看备忘与计划",
+            false,
+        );
+        row += 43.;
+    }
+    if !detail && components::tools::has_panel(sel) {
+        button(
+            c,
+            [start, row, width, 34.],
+            &format!("tool:{sel}"),
+            "打开操作面板",
+            false,
+        );
+        row += 42.;
+    }
+    let hint = match sel {
+        "work" => "每次调整 15 分钟，支持跨夜",
+        "timer" => "运行中的倒计时不受影响",
+        "mic" => "关闭快捷静音后，单击打开声音面板",
+        "brightness" => "在操作面板中分别调节各块屏幕",
+        "clipboard" => "仅在展开操作面板时读取剪贴板历史",
+        "focus" => "预设时间为专注分钟数 / 休息分钟数",
+        "sit" => "空闲 3 分钟后重新计时",
+
+        "ping" => "可自动检测网关，也可指定 IPv4",
+        "net" if detail => "保存后开始采集所选网卡的流量",
+        "net" => "箭头分别表示下载与上传",
+        "days" => "点日期框选择目标日期",
+        "capture" => "截图或录屏前可选择区域",
+        "hotspot" => "连接信息由 Windows 管理",
+        "Media" => "联网查词会向 LRCLIB 发送歌名和歌手",
+        "Weather" if detail => "管理城市、天气服务和预警阈值",
+        "RecentMemos" => "滚轮浏览列表，点击方框标记完成",
+        _ => component.help,
+    };
+    if !hint.is_empty() && row <= y + 398. {
+        c.song_text(
+            [start + 2., y + 401., width - 4., 29.],
+            hint,
+            11.5,
             MUTED,
             false,
         );
     }
-    if editable && !split_fields {
-        let b = [start, form_y + 273., w - 30., 32.];
-        c.input_surface(b);
-        c.song_text(
-            [start + 9., form_y + 273., w - 48., 32.],
-            if sel == "ping" && arg(p, sel).is_empty() {
-                "留空自动检测网关"
-            } else {
-                arg(p, sel)
-            },
-            12.,
-            WHITE,
-            false,
-        );
-        c.hit(b, format!("edit:extra:{sel}"));
-    }
-
-    if !quick.is_empty() {
-        let choice = components::get(sel).unwrap().selection(p);
-        options(
-            c,
-            [start, y + base, w - 30., 33.],
-            quick,
-            choice,
-            &format!("grid:quick:{sel}"),
-        );
-    }
-    let by = y + height;
-    button(
-        c,
-        [start, by, 102., 30.],
-        &format!("grid:reset:{sel}"),
-        "重置样式",
-        false,
-    );
-    match sel {
-        "holiday" => button(
-            c,
-            [edge - 112., by, 112., 30.],
-            "open_rest",
-            "月历标休",
-            false,
-        ),
-        "days" if !part(p, "days:1").is_empty() => button(
-            c,
-            [edge - 112., by, 112., 30.],
-            "clear_countdown",
-            "清空倒数日",
-            false,
-        ),
-        _ => {
-            if let Some(label) = components::get(sel).unwrap().details() {
-                button(
-                    c,
-                    [edge - 112., by, 112., 30.],
-                    &format!("details:{sel}"),
-                    label,
-                    false,
-                );
-            }
-        }
-    }
-    height + 43.
+    height
 }
 fn tile_positions(p: &V, x: f32, mut y: f32, w: f32) -> Vec<Box4> {
     let mut positions = Vec::with_capacity(ids(p).len());
@@ -538,10 +837,9 @@ pub fn editor(
     c: &mut Canvas,
     p: &V,
     selected: &str,
-    x: f32,
-    mut y: f32,
-    w: f32,
+    [x, mut y, w]: [f32; 3],
     viewport: [f32; 2],
+    context: (&V, usize, usize),
 ) -> f32 {
     let split = w >= 652.;
     let r = x + w;
@@ -551,14 +849,14 @@ pub fn editor(
         s(&ids(p)[0])
     };
     let side = if split {
-        (w * 0.385).clamp(276., 340.)
+        (w * 0.43).clamp(298., 380.)
     } else {
         w
     };
     let left = if split { w - side - 16. } else { w };
     let sticky = pin_inspector(w, viewport[1]);
     let iy = if sticky { viewport[0] } else { y };
-    let bottom = y + inspector(c, p, sel, r - side, iy, side);
+    let bottom = y + inspector(c, p, sel, [r - side, iy, side], context);
     if !split {
         y = bottom + 12.
     }
@@ -629,33 +927,4 @@ pub fn editor(
         y += count.div_ceil(cols) as f32 * 53. + 6.;
     }
     y
-}
-
-pub fn compact_style(c: &mut Canvas, p: &V, id: &str, y: f32, w: f32) {
-    for (i, label) in ["占宽", "大小", "背景色", "不透明度"].iter().enumerate() {
-        c.text(
-            [20., y + 40. * i as f32, 70., 34.],
-            label,
-            12.5,
-            MUTED,
-            false,
-            -1,
-        );
-    }
-    let fw = w - 112.;
-    options(
-        c,
-        [92., y, fw, 34.],
-        &["半行", "整行"],
-        style(p, id, "span"),
-        &format!("grid:span:{id}"),
-    );
-    options(
-        c,
-        [92., y + 40., fw, 34.],
-        &["小", "中", "大"],
-        style(p, id, "size"),
-        &format!("grid:size:{id}"),
-    );
-    style_controls(c, p, id, 1, [92., y + 97., fw], [92., y + 137., fw]);
 }

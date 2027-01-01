@@ -129,8 +129,10 @@ impl Timer {
 #[derive(Default)]
 pub struct Tools {
     pub active: String,
-    pub options: bool,
-    pub error: bool,
+    clip_limit: usize,
+    clip_type: u64,
+    light_step: i32,
+    default_duration: u64,
     timer: Timer,
     sound: V,
     audio_worker: Option<std::sync::mpsc::Sender<String>>,
@@ -145,6 +147,12 @@ pub struct Tools {
     page: usize,
     wheel_delta: f32,
     pub drag: Option<(usize, u32)>,
+}
+pub fn has_panel(id: &str) -> bool {
+    matches!(
+        id,
+        "timer" | "clipboard" | "brightness" | "Audio" | "Pad" | "volume" | "mic" | "capture"
+    )
 }
 impl Tools {
     pub fn invalidate_screens(&mut self) {
@@ -200,8 +208,7 @@ impl Tools {
     pub fn close(&mut self) {
         self.audio_worker = None;
         self.sound = V::Null;
-        self.options = false;
-        self.error = false;
+
         self.active.clear();
         self.clips = V::Null;
         self.images.clear();
@@ -222,7 +229,34 @@ impl Tools {
             self.query("brightness", None, proxy);
         }
     }
+    pub fn timer_default(&mut self, p: &V) {
+        let duration = p["TimerMinutes"].as_u64().unwrap_or(5).clamp(1, 99) * 60;
+        if self.default_duration != duration
+            && self.timer.start.is_none()
+            && self.timer.elapsed.is_zero()
+        {
+            self.default_duration = duration;
+            self.timer.duration = duration;
+        }
+    }
+    pub fn clip_rows(&mut self, p: &V, proxy: &Proxy) {
+        let filter = p["ClipType"].as_u64().unwrap_or(0);
+        if self.clip_type != filter {
+            self.clip_type = filter;
+            self.page = 0;
+            if self.active == "clipboard" {
+                self.generation += 1;
+                self.clip_job = false;
+                self.clips = V::Null;
+                self.images.clear();
+                self.query("clipboard", None, proxy);
+            }
+        }
+        self.clip_limit = p["ClipRows"].as_u64().unwrap_or(6).clamp(1, 8) as usize;
+        self.page = self.page.min(self.pages() - 1);
+    }
     pub fn sync(&mut self, p: &V, proxy: &Proxy) {
+        self.light_step = p["LightStep"].as_i64().unwrap_or(5).clamp(1, 20) as i32;
         if grid::has(p, "brightness") && self.lights.is_null() {
             self.query("brightness", None, proxy)
         }
@@ -230,10 +264,6 @@ impl Tools {
     pub fn open(&mut self, id: &str, proxy: &Proxy) {
         self.close();
         self.active = id.to_owned();
-        self.options = !matches!(
-            id,
-            "timer" | "clipboard" | "brightness" | "Pad" | "volume" | "mic" | "Audio" | "capture"
-        );
         if self.audio() {
             self.listen(proxy)
         }
@@ -251,6 +281,7 @@ impl Tools {
     }
     fn query(&mut self, id: &str, request: Option<(String, u32)>, proxy: &Proxy) {
         let clip = id == "clipboard";
+        let filter = self.clip_type;
         let flag = if clip {
             &mut self.clip_job
         } else {
@@ -271,7 +302,7 @@ impl Tools {
         std::thread::spawn(move || {
             let job = request.as_ref().map(|(key, n)| (key.as_str(), *n));
             let (data, images) = if clip {
-                crate::clip_history::read(job.map(|(key, _)| key))
+                crate::clip_history::read(job.map(|(key, _)| key), filter)
             } else {
                 (crate::brightness::scan(job), Default::default())
             };
@@ -307,14 +338,17 @@ impl Tools {
         v["rows"].as_array().map_or(&[], |v| v.as_slice())
     }
     fn limit(&self) -> usize {
-        if self.active == "clipboard" { 6 } else { 4 }
+        match (self.active.as_str(), self.clip_limit) {
+            ("clipboard", 0) => 6,
+            ("clipboard", n) => n,
+            _ => 4,
+        }
     }
     fn pages(&self) -> usize {
         self.rows().len().div_ceil(self.limit()).max(1)
     }
     pub fn wheel(&mut self, amount: f32) -> &'static str {
-        if self.options
-            || self.drag.is_some()
+        if self.drag.is_some()
             || !matches!(self.active.as_str(), "clipboard" | "brightness")
             || self.pages() < 2
         {
@@ -331,9 +365,14 @@ impl Tools {
             return None;
         }
         let (key, index) = cmd.split_once(':')?;
+        let step = if self.light_step > 0 {
+            self.light_step
+        } else {
+            5
+        };
         let delta = match key {
-            "dim" => -5,
-            "brighten" => 5,
+            "dim" => -step,
+            "brighten" => step,
             _ => return None,
         };
         let index = index.parse::<usize>().ok()?;
@@ -454,9 +493,7 @@ impl Tools {
             .len()
             .saturating_sub(self.page * self.limit())
             .min(self.limit());
-        let h = if self.options {
-            self.settings_height()
-        } else if self.active == "capture" {
+        let h = if self.active == "capture" {
             192.
         } else if self.audio() {
             if self.active == "Audio" { 330. } else { 264. }
@@ -495,22 +532,7 @@ impl Tools {
             c.hit(b, cmd);
         };
         icon(c, w - 45., "close", '\u{e711}');
-        let extra = matches!(
-            self.active.as_str(),
-            "timer" | "clipboard" | "brightness" | "Audio" | "Pad" | "volume" | "mic" | "capture"
-        );
-        if extra {
-            icon(
-                c,
-                w - 82.,
-                "options",
-                if self.options { '\u{e72b}' } else { '\u{e713}' },
-            );
-        }
-        if self.options {
-            self.settings_panel(c, state, w, h);
-            return (w, h);
-        }
+        icon(c, w - 82., "options", '\u{e713}');
         if self.active == "capture" {
             for (i, (key, label, g, shortcut)) in [
                 ("snip", "截图", '\u{e722}', "Win + Shift + S"),
@@ -956,10 +978,11 @@ pub fn draw(c: &mut Canvas, v: View) {
     c.icon([w - 20., 4., 16., 15.], '\u{e76c}', accent);
     if id == "capture" {
         c.hit([0., 0., w, 24.], "expand:capture");
-        for (i, (key, title, g)) in [("snip", "截图", '\u{e722}'), ("record", "录屏", '\u{e714}')]
-            .into_iter()
-            .enumerate()
-        {
+        let mut entries = [("snip", "截图", '\u{e722}'), ("record", "录屏", '\u{e714}')];
+        if data["o"]["RecordFirst"] == true {
+            entries.reverse();
+        }
+        for (i, (key, title, g)) in entries.into_iter().enumerate() {
             let width = (w - 7.) * 0.5;
             let x = i as f32 * (width + 7.);
             c.boxed(
@@ -1136,8 +1159,6 @@ fn clipboard_wheel_stops_at_ends() {
     p.page = 1;
     assert_eq!(p.wheel(-1.), "");
     assert_eq!(p.wheel(1.), "prev");
-    p.options = true;
-    assert_eq!(p.wheel(1.), "");
 }
 
 #[test]

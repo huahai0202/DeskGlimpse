@@ -1,112 +1,95 @@
-//! Shared, targeted settings for the secondary panel.
-use super::tools::Tools;
-use crate::{
-    V, grid, json,
-    paint::*,
-    ui::{button, s},
-};
-fn switches(id: &str) -> &'static [(&'static str, &'static str)] {
+//! Component-specific controls used by the shared inspector.
+pub fn switches(id: &str) -> &'static [(&'static str, &'static str)] {
     match id {
-        "Weather" => &[
-            ("Daily", "今日温度范围"),
-            ("Warnings", "气象预警"),
-            ("RainChart", "降水趋势"),
-            ("Alerts", "降雨提醒"),
-            ("Cooling", "降温提醒"),
+        "mic" => &[("MicTap", "单击切换静音")],
+        "work" => &[("WeekdaysOnly", "周末显示休息")],
+        "focus" => &[("FocusSound", "阶段结束提示音")],
+        "sit" => &[("SitSound", "提醒时播放声音")],
+        "days" => &[
+            ("ShowEventDate", "显示目标日期"),
+            ("AnnualEvent", "每年重复"),
         ],
-        "Media" => &[("Lyrics", "桌面歌词"), ("TwoLines", "双行歌词")],
-        "Pad" => &[("ShowMode", "模式与连接方式")],
+        "Clock" => &[
+            ("Clock12", "12 小时制"),
+            ("ClockSeconds", "显示秒数"),
+            ("ClockNumeric", "数字日期"),
+        ],
+        "Weather" => &[
+            ("Daily", "今日高低温"),
+            ("RainChart", "未来 2 小时降水趋势"),
+            ("Warnings", "气象预警"),
+            ("Alerts", "未来 3 小时降雨提醒"),
+            ("Cooling", "明日降温提醒"),
+        ],
+        "RecentMemos" => &[
+            ("MemoDone", "显示已完成"),
+            ("MemoPast", "显示过去日期"),
+            ("MemoOldest", "按日期从早到晚"),
+        ],
+        "net" => &[
+            ("NetGraph", "显示网速曲线"),
+            ("NetBits", "使用 Mbps"),
+            ("NetWifi", "显示 Wi-Fi 入口"),
+        ],
+        "perf" => &[
+            ("PerfCpu", "CPU 使用率"),
+            ("PerfGpu", "GPU 使用率"),
+            ("PerfMemory", "内存占用"),
+        ],
+        "spectrum" => &[
+            ("SpectrumMirror", "居中对称"),
+            ("SpectrumTitle", "显示标题"),
+        ],
+        "uptime" => &[("UptimeCompact", "紧凑时间格式")],
+        "temp" => &[("TempF", "使用华氏温度")],
+        "year" => &[
+            ("YearDetail", "显示今日与本月进度"),
+            ("YearBar", "显示进度条"),
+        ],
+        "codex" => &[("CodexPrivate", "隐藏账号名称")],
+        "capture" => &[("RecordFirst", "录屏按钮放在左侧")],
+        "hotspot" => &[("HotspotShortcut", "显示系统设置按钮")],
+        "holiday" => &[("ShowRestDate", "显示标休日期")],
+        "Media" => &[("OnlineLyrics", "在线歌词")],
         _ => &[],
     }
 }
-impl Tools {
-    pub fn setting(&self, p: &mut V, cmd: &str) -> bool {
-        if let Some(key) = cmd.strip_prefix("switch:") {
-            if !switches(&self.active).iter().any(|(k, _)| *k == key) {
-                return false;
-            }
-            p[key] = json!(p[key] != true);
-            return true;
-        }
-        if let Some(key) = cmd.strip_prefix("grid:") {
-            let mut parts = key.split(':');
-            if matches!(
-                parts.next(),
-                Some("span" | "size" | "bgColor" | "bgOpacity")
-            ) && parts.next() == Some(&self.active)
-            {
-                grid::change(p, key, &mut String::new());
-                return true;
-            }
-        }
-        false
-    }
-    pub(super) fn settings_height(&self) -> f32 {
-        293. + switches(&self.active).len() as f32 * 37.
-            + if self.active == "Weather" { 42. } else { 0. }
-    }
-    pub(super) fn settings_panel(&self, c: &mut Canvas, state: &V, w: f32, h: f32) {
-        let id = self.active.as_str();
-        let p = &state["o"];
-        let mut y = 62.;
-        if id == "Weather" {
-            let t = &state["weather"];
-            let deg = t["degrees"]
-                .as_i64()
-                .map(|n| format!("{n}°C"))
-                .unwrap_or_default();
-            c.song_text(
-                [18., y, w - 126., 32.],
-                &format!("{}  {}  {}", s(&p["City"]), deg, s(&t["condition"]["text"])),
-                14.,
-                WHITE,
-                true,
-            );
-            button(c, [w - 101., y, 84., 30.], "more", "城市设置", false);
-            y += 42.;
-        }
-        for (k, label) in switches(id) {
-            let on = p[*k] == true;
-            let b = [16., y, w - 32., 35.];
-            if inside(b, c.mouse) {
-                c.fill(b, 8., 0x10ffffff);
-            }
-            c.text([21., y, w - 100., 35.], label, 13., WHITE, false, -1);
-            c.fill(
-                [w - 60., y + 8., 38., 20.],
-                10.,
-                if on { ACC } else { 0x45ffffff },
-            );
-            c.fill(
-                [w - 60. + if on { 21. } else { 3. }, y + 11., 14., 14.],
-                7.,
-                if on { INK } else { WHITE },
-            );
-            c.hit(b, format!("switch:{k}"));
-            y += 37.;
-        }
-        y += 10.;
-        grid::compact_style(c, p, id, y, w);
-        let note = if self.error {
-            "保存失败"
-        } else if state["editing"] == true {
-            "随设置一起保存"
-        } else {
-            "更改自动保存"
-        };
-        c.text([20., h - 51., 180., 34.], note, 12., MUTED, false, -1);
-        button(c, [w - 135., h - 51., 116., 34.], "more", "更多设置", true);
-    }
+pub fn link(id: &str) -> Option<(&'static str, &'static str)> {
+    Some(match id {
+        "Clock" | "RecentMemos" => ("calendar", "打开月历"),
+        "holiday" => ("open_rest", "月历标休"),
+        "net" => ("system:wifi", "选择 Wi-Fi 网络"),
+        "hotspot" => ("system:hotspot", "热点名称、密码与频段"),
+        "volume" | "mic" | "spectrum" => ("system:sound", "系统声音与设备"),
+        "brightness" => ("system:display", "系统显示设置"),
+        "clipboard" => ("system:clipboard", "系统剪贴板设置"),
+        "Audio" | "Pad" => ("system:bluetooth", "蓝牙与设备"),
+        _ => return None,
+    })
 }
-#[test]
-fn limited_switches() {
-    let mut t = Tools::default();
-    t.active = "Weather".into();
-    let mut p = crate::config::defaults();
-    assert!(!t.setting(&mut p, "switch:Startup"));
-    assert!(t.setting(&mut p, "switch:Daily"));
-    assert_eq!(p["Daily"], false);
-    assert!(!t.setting(&mut p, "grid:size:Clock:2"));
-    assert!(t.setting(&mut p, "grid:size:Weather:2"));
-    assert_eq!(grid::style(&p, "Weather", "size"), 2);
+pub fn number(id: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    Some(match id {
+        "RecentMemos" => ("MemoRows", "最多显示", "条"),
+        "clipboard" => ("ClipRows", "每页条数", "条"),
+        "Audio" => ("HeadSeconds", "刷新间隔", "秒"),
+        "Pad" => ("PadSeconds", "刷新间隔", "秒"),
+        "brightness" => ("LightStep", "调节步长", "%"),
+        "volume" => ("VolumeStep", "调节步长", "%"),
+        "timer" => ("TimerMinutes", "默认倒计时", "分"),
+        "ping" => ("PingSeconds", "检测间隔", "秒"),
+        _ => return None,
+    })
+}
+
+pub fn presets(id: &str) -> &'static [(&'static str, &'static str)] {
+    match id {
+        "work" => &[
+            ("早班", "08:00-17:00"),
+            ("常规", "09:00-18:00"),
+            ("夜班", "22:00-06:00"),
+        ],
+        "focus" => &[("15 / 3", "15/3"), ("25 / 5", "25/5"), ("50 / 10", "50/10")],
+        "sit" => &[("30 分钟", "30"), ("45 分钟", "45"), ("60 分钟", "60")],
+        _ => &[],
+    }
 }

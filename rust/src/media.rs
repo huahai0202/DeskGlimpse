@@ -305,13 +305,29 @@ pub fn same_track(a: &V, b: &V) -> bool {
 struct TrackClock {
     last: V,
     previous: V,
+    missing_since: Option<std::time::Instant>,
 }
 impl TrackClock {
     fn sample(&mut self, changed: bool, raw: Option<V>, settling: bool) -> V {
         if changed && self.last.is_object() {
             self.previous = self.last.take();
+            self.missing_since = None;
         }
         let Some(t) = raw else {
+            // A transient read failure is not a track change. Never borrow a
+            // clock across titles or players, and disable seeking until refreshed.
+            if !changed
+                && self.last.is_object()
+                && self
+                    .missing_since
+                    .get_or_insert_with(std::time::Instant::now)
+                    .elapsed()
+                    < std::time::Duration::from_secs(5)
+            {
+                let mut cached = self.last.clone();
+                cached["seek"] = json!(false);
+                return cached;
+            }
             return if settling && self.previous.is_object() {
                 json!({"pending":true})
             } else {
@@ -328,8 +344,44 @@ impl TrackClock {
             }
         }
         self.previous = V::Null;
+        self.missing_since = None;
         self.last = t.clone();
         t
+    }
+}
+// Some players reuse the timestamp from the pause when another session
+// gives back playback. Count elapsed playback from resume, not from pause.
+#[derive(Default)]
+struct ResumeClock {
+    anchors: std::collections::VecDeque<(V, V, Option<i64>)>,
+}
+impl ResumeClock {
+    fn observe(&mut self, track: &V, raw: &mut V, now: i64) {
+        if !raw["position"].is_number() {
+            return;
+        }
+        let index = self
+            .anchors
+            .iter()
+            .position(|(prior, _, _)| prior["source"] == track["source"]);
+        if track["playing"] != true {
+            if let Some(i) = index {
+                self.anchors.remove(i);
+            }
+            self.anchors.push_front((track.clone(), raw.clone(), None));
+            self.anchors.truncate(6);
+        } else if let Some(i) = index {
+            let (prior, stamp, anchor) = &mut self.anchors[i];
+            if same_track(prior, track)
+                && ["duration", "updated", "position"]
+                    .iter()
+                    .all(|&k| stamp[k] == raw[k])
+            {
+                raw["updated"] = json!(*anchor.get_or_insert(now));
+            } else {
+                self.anchors.remove(i);
+            }
+        }
     }
 }
 pub type Request = (u64, Option<(String, V)>);
@@ -346,6 +398,7 @@ pub fn start(proxy: crate::Proxy) -> std::sync::mpsc::Sender<Request> {
         let mut cover: Option<Cover> = None;
         let mut selected: Option<(Session, V)> = None;
         let mut clock = TrackClock::default();
+        let mut resume = ResumeClock::default();
         let mut retries = Vec::new().into_iter();
         loop {
             let incoming = if let Some(delay) = retries.next() {
@@ -394,6 +447,18 @@ pub fn start(proxy: crate::Proxy) -> std::sync::mpsc::Sender<Request> {
             // Timeline metadata belongs to one session. A returning player may reuse the exact
             // position and timestamp from before a browser interruption.
             if switched {
+                if let Some((session, track)) = &selected
+                    && session
+                        .GetPlaybackInfo()
+                        .and_then(|info| info.PlaybackStatus())
+                        .ok()
+                        == Some(Status::Paused)
+                    && let Some(mut raw) = timeline(session)
+                {
+                    let mut paused = track.clone();
+                    paused["playing"] = json!(false);
+                    resume.observe(&paused, &mut raw, chrono::Utc::now().timestamp_millis());
+                }
                 clock = TrackClock::default();
             }
             if changed || switched || next.is_none() {
@@ -412,7 +477,11 @@ pub fn start(proxy: crate::Proxy) -> std::sync::mpsc::Sender<Request> {
             }
             let mut value = selected.as_ref().map(|(_, v)| v.clone()).unwrap_or(V::Null);
             if let Some((s, _)) = &selected {
-                value["timeline"] = clock.sample(changed, timeline(s), retries.len() > 0);
+                let mut raw = timeline(s);
+                if let Some(stamp) = raw.as_mut() {
+                    resume.observe(&value, stamp, chrono::Utc::now().timestamp_millis());
+                }
+                value["timeline"] = clock.sample(changed, raw, retries.len() > 0);
             }
             if proxy
                 .send_event(crate::Msg::Music(generation, value, cover.clone()))
@@ -458,6 +527,32 @@ mod tests {
         assert_eq!(clock.sample(true, Some(t.clone()), true)["pending"], true);
         assert_eq!(clock.sample(false, Some(t.clone()), false), t);
         assert!(progress(&json!({"timeline":t}), 1200).is_some());
+    }
+    #[test]
+    fn resume_after_bilibili_preserves_position() {
+        let mut resume = ResumeClock::default();
+        let mut salt = json!({"source":"Salt Player for Windows.exe","title":"A","playing":false});
+        let t = json!({"duration":2959400000i64,"position":1234260000,"updated":1000});
+        resume.observe(&salt, &mut t.clone(), 1000);
+        let web = json!({"source":"com.bilibili.bilibiliPC","title":"B","playing":true});
+        let mut unrelated = t.clone();
+        resume.observe(&web, &mut unrelated, 240000);
+        assert_eq!(unrelated, t);
+        salt["playing"] = json!(true);
+        let mut resumed = t.clone();
+        resume.observe(&salt, &mut resumed, 241000);
+        assert_eq!(resumed["updated"], 241000);
+        let mut next = t.clone();
+        resume.observe(&salt, &mut next, 244000);
+        assert_eq!(next, resumed);
+        next["updated"] = json!(245000);
+        next["position"] = json!(1274260000);
+        resume.observe(&salt, &mut next, 245100);
+        assert_eq!(next["updated"], 245000);
+        let mut clock = TrackClock::default();
+        clock.sample(false, Some(next), false);
+        assert_eq!(clock.sample(false, None, false)["position"], 1274260000);
+        assert!(clock.sample(true, None, true)["position"].is_null());
     }
     #[test]
     fn delayed_duration() {

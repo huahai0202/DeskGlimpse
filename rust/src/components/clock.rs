@@ -1,9 +1,23 @@
 use crate::paint::*;
 use chrono::{Datelike, Local};
-pub(super) fn draw(c: &mut Canvas, super::View { h, fg: col, .. }: super::View) {
+pub(super) fn draw(
+    c: &mut Canvas,
+    super::View {
+        h, fg: col, data, ..
+    }: super::View,
+) {
     let dark = col == INK;
     let (x, y) = (0., (h - 60.) / 2.);
     let now = Local::now();
+    let options = &data["o"];
+    let short = options["Clock12"] == true;
+    let seconds = options["ClockSeconds"] == true;
+    let format = match (short, seconds) {
+        (true, true) => "%I:%M:%S %p",
+        (true, false) => "%I:%M %p",
+        (false, true) => "%H:%M:%S",
+        _ => "%H:%M",
+    };
     let date = [x, y + 39., 144., 26.];
     c.hit([0., 0., 144., h], "expand:Clock");
     c.hit(date, "calendar");
@@ -18,15 +32,26 @@ pub(super) fn draw(c: &mut Canvas, super::View { h, fg: col, .. }: super::View) 
     );
     c.text(
         [x, y - 9., 144., 56.],
-        &now.format("%H:%M").to_string(),
-        46.,
+        &now.format(format).to_string(),
+        if short && seconds {
+            21.
+        } else if short || seconds {
+            29.
+        } else {
+            46.
+        },
         col,
         true,
         0,
     );
     c.text(
         [x + 2., y + 42., 65., 20.],
-        &now.format("%-m月%-d日").to_string(),
+        &now.format(if options["ClockNumeric"] == true {
+            "%m / %d"
+        } else {
+            "%-m月%-d日"
+        })
+        .to_string(),
         13.,
         col,
         true,

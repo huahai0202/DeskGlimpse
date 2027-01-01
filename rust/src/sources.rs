@@ -145,7 +145,7 @@ struct Traffic {
     history: [f64; 28],
 }
 impl Traffic {
-    fn sample(&mut self) -> V {
+    fn sample(&mut self, adapter: &str) -> V {
         unsafe {
             let mut table = std::ptr::null_mut();
             if GetIfTable2(&mut table).is_err() {
@@ -153,12 +153,26 @@ impl Traffic {
             }
             let mut next = HashMap::new();
             let (mut down, mut up) = (0, 0);
+            let mut interfaces = Vec::new();
             let rows = std::slice::from_raw_parts(
                 std::ptr::addr_of!((*table).Table).cast::<MIB_IF_ROW2>(),
                 (*table).NumEntries as usize,
             );
             for r in rows {
-                if r.OperStatus.0 != 1 || !matches!(r.Type, 6 | 71 | 243 | 244) {
+                if !matches!(r.Type, 6 | 71 | 243 | 244) {
+                    continue;
+                }
+                let end = r
+                    .Alias
+                    .iter()
+                    .position(|&ch| ch == 0)
+                    .unwrap_or(r.Alias.len());
+                let name = String::from_utf16_lossy(&r.Alias[..end]);
+                let selected = adapter.is_empty() || adapter == name;
+                if !name.is_empty() {
+                    interfaces.push(name);
+                }
+                if !selected || r.OperStatus.0 != 1 {
                     continue;
                 }
                 if let Some(&(a, b)) = self.last.get(&r.InterfaceIndex) {
@@ -184,7 +198,7 @@ impl Traffic {
             self.history.rotate_left(1);
             self.history[27] = (down + up) as f64 / elapsed;
             let max = self.history.iter().copied().fold(1024., f64::max);
-            json!({"text":format!("↓ {}   ↑ {}",speed(down),speed(up)),"bars":self.history.map(|x|x/max)})
+            json!({"text":format!("↓ {}   ↑ {}",speed(down),speed(up)),"interfaces":interfaces,"down":down as f64 / elapsed,"up":up as f64 / elapsed,"bars":self.history.map(|x|x/max)})
         }
     }
 }
@@ -397,7 +411,7 @@ fn countdown(t: u64) -> String {
 fn mins(s: &str, fallback: u64) -> u64 {
     s.trim().parse::<u64>().unwrap_or(fallback).clamp(1, 480) * 60
 }
-fn schedule(setting: &str, now: NaiveTime) -> V {
+pub(crate) fn schedule(setting: &str, now: NaiveTime) -> V {
     let Some((a, b)) = setting.split_once('-').and_then(|(a, b)| {
         Some((
             NaiveTime::parse_from_str(a.trim(), "%H:%M").ok()?,
@@ -419,6 +433,7 @@ fn schedule(setting: &str, now: NaiveTime) -> V {
 }
 #[derive(Default)]
 struct Focus {
+    silent: bool,
     rest: bool,
     deadline: Option<Instant>,
     remaining: u64,
@@ -435,7 +450,9 @@ impl Focus {
             if self.remaining == 0 {
                 self.rest = !self.rest;
                 self.deadline = None;
-                notify()
+                if !self.silent {
+                    notify()
+                }
             }
         }
         let full = if self.rest { mins(b, 5) } else { mins(a, 25) };
@@ -461,13 +478,26 @@ pub(crate) fn notify() {
         MessageBeep(0x40);
     }
 }
+pub(crate) fn preview_focus(spec: &str) -> V {
+    Focus::default().view(spec, "")
+}
 #[derive(Default)]
 struct LocalData {
+    sit_silent: bool,
     focus: Focus,
     sitting: Option<Instant>,
     reminded: bool,
     perf: Option<Perf>,
     traffic: Traffic,
+}
+pub(crate) fn annual_date(date: NaiveDate, today: NaiveDate) -> NaiveDate {
+    if date >= today {
+        return date;
+    }
+    (today.year()..=today.year() + 8)
+        .filter_map(|year| date.with_year(year))
+        .find(|d| *d >= today)
+        .unwrap_or(date)
 }
 pub fn countdown_day(spec: &str, day: NaiveDate) -> V {
     let Some((name, date)) = spec.rsplit_once(' ') else {
@@ -490,7 +520,7 @@ impl LocalData {
         let t = Local::now();
         let day = t.date_naive();
         match k {
-            Sampler::Net => self.traffic.sample(),
+            Sampler::Net => self.traffic.sample(spec),
             Sampler::Perf => {
                 if self.perf.is_none() {
                     self.perf = Perf::new()
@@ -555,7 +585,9 @@ impl LocalData {
             .as_secs();
         let due = seconds >= mins(spec, 45);
         if due && !self.reminded {
-            notify();
+            if !self.sit_silent {
+                notify();
+            }
             self.reminded = true
         }
         let label = if due {
@@ -584,7 +616,7 @@ fn worker_config(p: &V) -> V {
         .iter()
         .map(|&id| (id.to_string(), json!(arg(p, id))))
         .collect();
-    json!({"Grid":{"slot":1,"sets":[ids],"args":args},"Eco":p["Eco"]})
+    json!({"Grid":{"slot":1,"sets":[ids],"args":args},"Eco":p["Eco"],"PingSeconds":p["PingSeconds"],"FocusSound":p["FocusSound"],"SitSound":p["SitSound"]})
 }
 impl LocalData {
     // Carry state across layout edits only while the source remains active.
@@ -627,7 +659,12 @@ impl Hub {
             return;
         };
         if has(p, id) && has(&self.config, id) && arg(p, id) == arg(&self.config, id) {
-            self.command(&format!("{id}:{op}"));
+            if id == "volume" && matches!(op, "up" | "down") {
+                let step = p["VolumeStep"].as_u64().unwrap_or(5).clamp(1, 20);
+                self.command(&format!("{id}:{op}:{step}"));
+            } else {
+                self.command(&format!("{id}:{op}"));
+            }
         }
     }
     pub fn sync(&mut self, p: &V, proxy: &Proxy) {
@@ -781,6 +818,11 @@ fn run(mut p: V, proxy: Proxy, mut generation: u64, rx: mpsc::Receiver<Request>)
                 }
                 let spec = arg(&p, k);
                 if let Source::Slow(interval, probe) = component.source {
+                    let interval = if k == "ping" {
+                        p["PingSeconds"].as_u64().unwrap_or(interval).clamp(5, 120)
+                    } else {
+                        interval
+                    };
                     let key = k;
                     if due.get(key).is_none_or(|t| now >= *t) && pending.insert(key) {
                         due.insert(key, now + Duration::from_secs(interval));
@@ -808,6 +850,8 @@ fn run(mut p: V, proxy: Proxy, mut generation: u64, rx: mpsc::Receiver<Request>)
                         }
                     }
                 } else if let Source::Sample(sample) = component.source {
+                    local.focus.silent = p["FocusSound"] == false;
+                    local.sit_silent = p["SitSound"] == false;
                     vals[k] = local.measure(sample, spec, action)
                 }
             }
@@ -1016,4 +1060,21 @@ mod tests {
             ping("127.0.0.1")
         );
     }
+}
+
+#[test]
+fn annual_events_respect_leap_days() {
+    let date = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+    assert_eq!(
+        annual_date(date(2024, 2, 29), date(2027, 1, 1)),
+        date(2028, 2, 29)
+    );
+    assert_eq!(
+        annual_date(date(2023, 1, 1), date(2027, 1, 1)),
+        date(2027, 1, 1)
+    );
+    assert_eq!(
+        annual_date(date(2028, 5, 3), date(2027, 1, 1)),
+        date(2028, 5, 3)
+    );
 }

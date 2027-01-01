@@ -203,14 +203,12 @@ impl Panel {
         let aw = (area.right - area.left) as f32 / dpi as f32 - 14.;
         let ah = (area.bottom - area.top) as f32 / dpi as f32 - 12.;
         if !self.shown && (matches!(i, ALERT | CAL) || i >= DETAIL) {
-            desktop::position(
-                win,
-                396f32.min(aw) as _,
-                380f32.min(ah) as _,
-                parent,
-                monitor,
-                &data["o"],
-            )
+            let (w, h) = if i == CAL {
+                calendar::panel_size(aw, ah)
+            } else {
+                (396f32.min(aw), 380f32.min(ah))
+            };
+            desktop::position(win, w as _, h as _, parent, monitor, &data["o"])
         }
         let f = &mut self.form;
         let t = if i == DESK && data["o"]["Motion"] == true {
@@ -259,14 +257,20 @@ impl Panel {
                 CAL => {
                     let opts = &data["o"];
                     f.calendar.countdown = if grid::has(opts, "days") {
-                        grid::part(opts, "days:1")
-                            .parse()
-                            .ok()
-                            .map(|date| (date, grid::part(opts, "days:0").to_string()))
+                        grid::part(opts, "days:1").parse().ok().map(|date| {
+                            (
+                                if opts["AnnualEvent"] == true {
+                                    sources::annual_date(date, chrono::Local::now().date_naive())
+                                } else {
+                                    date
+                                },
+                                grid::part(opts, "days:0").to_string(),
+                            )
+                        })
                     } else {
                         None
                     };
-                    size = (396f32.min(aw), 479f32.min(ah));
+                    size = calendar::panel_size(aw, ah);
                     c.font = data["o"]["Font"]
                         .as_str()
                         .filter(|s| !s.is_empty())
@@ -504,7 +508,7 @@ impl App {
         } else {
             0
         };
-        if i == DESK || i == SETTINGS && v.form.tab == 0 {
+        if i == DESK || i == SETTINGS && matches!(v.form.tab, 0 | 4) {
             if self.media["title"].is_null() {
                 v.c.forget_track();
             }
@@ -576,6 +580,8 @@ impl App {
     }
     fn update(&mut self) {
         let timer = detail("timer");
+        self.tools[timer].timer_default(&self.saved);
+        self.tools[detail("clipboard")].clip_rows(&self.p, &self.proxy);
         self.tools[detail("brightness")].sync(&self.saved, &self.proxy);
         for i in DETAIL..PANEL_COUNT {
             if self.views[i].is_some() && !grid::has(&self.p, &self.tools[i].active) {
@@ -621,11 +627,11 @@ impl App {
         opts.as_object_mut().unwrap().remove("ApiHost");
         let dark = self.p["Tone"] == "深色" || (self.p["Tone"] == "自动" && self.light);
         let (memos, total) = if grid::has(&self.p, "RecentMemos") {
-            calendar::recent(&mut self.memo_offset)
+            calendar::recent(&mut self.memo_offset, &self.p)
         } else {
             (V::Null, 0)
         };
-        let mut data = json!({"editing":self.views[SETTINGS].is_some(),"samples":self.component_samples(),"memos":memos,"memoTotal":total,"memoOffset":self.memo_offset,"lyricSource":self.lyric_source,"lyrics":!self.lyrics.is_empty(),"type":"state","o":opts,"weather":w,"audio":self.audio,"pad":self.pad,"media":self.media,"dark":dark,"selected":self.selected,"active":self.visible||self.views[SETTINGS].is_some()});
+        let mut data = json!({"editing":self.views[SETTINGS].is_some(),"samples":self.component_samples(),"memos":memos,"memoTotal":total,"memoOffset":self.memo_offset,"lyricSource":self.lyric_source,"lyricMiss":self.lyric_misses>0 && self.lyrics.is_empty(),"lyrics":!self.lyrics.is_empty(),"type":"state","o":opts,"weather":w,"audio":self.audio,"pad":self.pad,"media":self.media,"dark":dark,"selected":self.selected,"active":self.visible||self.views[SETTINGS].is_some()});
 
         if grid::slot(&self.state["o"]) != grid::slot(&data["o"]) {
             self.page = 0;
@@ -673,7 +679,7 @@ impl App {
             self.render(DESK)
         }
         if let Some(v) = self.views[SETTINGS].as_mut()
-            && v.form.tab != 0
+            && !matches!(v.form.tab, 0 | 4)
         {
             v.c.trim(true)
         }
@@ -862,33 +868,22 @@ impl App {
             }
         }
     }
-    fn quick_setting(&mut self, i: usize, cmd: &str) {
-        let tools = &mut self.tools[i];
-        let mut next = self.p.clone();
-        if !tools.setting(&mut next, cmd) {
+    fn component_settings(&mut self, id: &str, target: &EventLoopWindowTarget<Msg>) {
+        if !grid::has(&self.p, id) {
             return;
         }
-        tools.error = false;
+        self.close(MENU);
+        self.panel(SETTINGS, target);
         if let Some(panel) = self.views[SETTINGS].as_mut() {
-            let draft = &mut panel.form.draft;
-            if let Some(k) = cmd.strip_prefix("switch:") {
-                draft[k] = next[k].clone()
-            } else {
-                draft["Grid"] = next["Grid"].clone()
-            }
-        } else {
-            if config::save(&next).is_err() {
-                tools.error = true;
-                return;
-            }
-            self.saved = next.clone();
-        }
-        self.p = next;
-        if tools.active == "Weather" && cmd.starts_with("switch:") {
-            self.generation += 1;
-            self.busy.clear();
-            self.due.clear();
-            self.refresh(false);
+            let form = &mut panel.form;
+            form.commit();
+            form.popup.clear();
+            form.tile = id.into();
+            form.tab = 4;
+            form.section = 0;
+            form.pos = 0.;
+            form.locate_tile = true;
+            self.reveal = id.into();
         }
     }
     fn accept_lyrics(&mut self, id: u64, lines: lyrics::Lines, source: &'static str) {
@@ -907,6 +902,7 @@ impl App {
         }
         self.lyrics = lines;
         self.lyric_source = source;
+        self.state["lyricMiss"] = json!(self.lyrics.is_empty());
         self.state["lyrics"] = json!(!self.lyrics.is_empty());
         self.state["lyricSource"] = json!(source);
         self.render(DESK);
@@ -985,6 +981,12 @@ impl App {
                 self.hidden.restore(&self.p);
                 self.hidden.save();
             }
+            "lyric_retry" if i == DESK && self.lyrics.is_empty() && self.lyric_misses > 0 => {
+                self.lyric_track = V::Null;
+                self.lyric_retry = None;
+                self.due.remove("media");
+                self.refresh(false);
+            }
             "refresh" if i == DESK => self.refresh(true),
             _ if matches!(i, DESK | ALERT) && cmd.starts_with("hide:") => {
                 let id = &cmd[5..];
@@ -1015,7 +1017,13 @@ impl App {
                 let date = if cmd == "open_rest" {
                     calendar::next_rest(today).map(|(d, _)| d)
                 } else {
-                    grid::part(&self.p, "days:1").parse().ok()
+                    grid::part(&self.p, "days:1").parse().ok().map(|date| {
+                        if cmd == "open_countdown" && self.p["AnnualEvent"] == true {
+                            sources::annual_date(date, today)
+                        } else {
+                            date
+                        }
+                    })
                 };
                 self.close(ALERT);
                 self.panel(CAL, target);
@@ -1054,8 +1062,27 @@ impl App {
                 }
             }
             "close" if matches!(i, ALERT | CAL) || i >= DETAIL => self.close(i),
-            _ if i == DESK && cmd.starts_with("expand:") => {
-                let id = &cmd[7..];
+            _ if i == SETTINGS && cmd.starts_with("system:") => {
+                use windows::core::w;
+                let uri = match &cmd[7..] {
+                    "wifi" => w!("ms-availablenetworks:"),
+                    "hotspot" => w!("ms-settings:network-mobilehotspot"),
+                    "sound" => w!("ms-settings:sound"),
+                    "clipboard" => w!("ms-settings:clipboard"),
+                    "display" => w!("ms-settings:display"),
+                    "bluetooth" => w!("ms-settings:bluetooth"),
+                    _ => return false,
+                };
+                sources::open_settings(uri);
+            }
+            _ if i == DESK && cmd.starts_with("expand:")
+                || i == SETTINGS && cmd.starts_with("tool:") =>
+            {
+                let id = cmd.split_once(':').unwrap().1;
+                if !components::tools::has_panel(id) {
+                    self.component_settings(id, target);
+                    return false;
+                }
                 if grid::has(&self.p, id) && components::get(id).is_some() {
                     let slot = detail(id);
                     if self.views[slot].is_some() {
@@ -1072,33 +1099,17 @@ impl App {
                 self.close(detail("capture"));
                 capture::start(cmd == "record");
             }
-            "options" if i >= DETAIL => self.tools[i].options = !self.tools[i].options,
+            "options" if i >= DETAIL => {
+                let id = self.tools[i].active.clone();
+                self.close(i);
+                self.component_settings(&id, target);
+            }
             "clipSettings" if i >= DETAIL => {
                 sources::open_settings(windows::core::w!("ms-settings:clipboard"))
             }
             "displaySettings" if i >= DETAIL => {
                 sources::open_settings(windows::core::w!("ms-settings:display"))
             }
-            "more" if i >= DETAIL => {
-                let id = self.tools[i].active.clone();
-                self.close(i);
-                self.panel(SETTINGS, target);
-                if let Some(panel) = self.views[SETTINGS].as_mut() {
-                    let form = &mut panel.form;
-                    form.commit();
-                    form.tile = id.clone();
-                    form.tab = 4;
-                    form.pos = 0.;
-                    form.locate_tile = true;
-                    if components::get(&id).is_some_and(|c| c.details().is_some()) {
-                        form.action(&format!("details:{id}"));
-                    }
-                }
-            }
-            _ if i >= DETAIL && (cmd.starts_with("switch:") || cmd.starts_with("grid:")) => {
-                self.quick_setting(i, cmd)
-            }
-
             _ if i >= DETAIL => self.tools[i].action(cmd, &self.proxy),
             _ if i == DESK && (cmd.starts_with("memo_check:") || cmd.starts_with("memo_open:")) => {
                 let mut args = cmd.split(':');
@@ -1135,8 +1146,19 @@ impl App {
                 f.calendar.action(cmd);
                 self.render(CAL);
             }
+            "component:net:wifi" if i == DESK && grid::has(&self.p, "net") => {
+                sources::open_settings(windows::core::w!("ms-availablenetworks:"))
+            }
             _ if i == DESK && cmd.starts_with("component:") => {
                 self.dispatch_component(&cmd[10..]);
+            }
+            "memo_history" if i == SETTINGS => {
+                self.panel(CAL, target);
+                let calendar = self.views[CAL].as_mut().unwrap();
+                calendar.form.commit();
+                calendar.form.calendar.action("memo_history");
+                calendar.show();
+                self.render(CAL);
             }
             "calendar" if matches!(i, DESK | SETTINGS) => self.toggle_calendar(target),
             "settings" if matches!(i, DESK | MENU) => {
@@ -1406,7 +1428,7 @@ impl App {
                     cmd = self.tools[i].wheel(amount).into();
                 } else if i == DESK {
                     let limit = (self.state["memoTotal"].as_u64().unwrap_or(0) as usize)
-                        .saturating_sub(calendar::ROWS);
+                        .saturating_sub(calendar::memo_rows(&self.p));
                     if limit > 0 && c.hovered().is_some_and(|h| h.cmd.starts_with("memo_")) {
                         let old = self.memo_offset;
                         match grid::wheel(&mut self.memo_delta, amount) {
@@ -1629,7 +1651,7 @@ impl App {
             return false;
         }
         let exit = self.action(i, &cmd, target);
-        if i != CAL {
+        if i != CAL || cmd.starts_with("agenda_check:") {
             self.update();
         }
         exit
@@ -1682,7 +1704,10 @@ fn main() {
     let mut app = App::new(proxy.clone(), p, w, weather::HiddenAlerts::load());
     app.panel(DESK, &events);
     app.update();
-    if std::env::args().any(|s| s == "--settings") {
+    if std::env::args().any(|s| s == "--components") {
+        let id = ui::s(&grid::ids(&app.p)[0]).to_owned();
+        app.component_settings(&id, &events);
+    } else if std::env::args().any(|s| s == "--settings") {
         app.panel(SETTINGS, &events)
     }
 
@@ -1839,7 +1864,8 @@ fn main() {
                         continue;
                     }
                     let transition = v.entering || v.form.animating() || v.c.transitioning;
-                    let looping = animated && (i == DESK || i == SETTINGS && v.form.tab == 0);
+                    let looping =
+                        animated && (i == DESK || i == SETTINGS && matches!(v.form.tab, 0 | 4));
                     if transition || looping {
                         let period = if matches!(i, CAL | BOARD) && transition {
                             if app.p["Eco"] == true { 33 } else { 16 }
@@ -1981,6 +2007,16 @@ fn main() {
                         };
                         if let Some(v) = app.views[i].as_mut() {
                             let f = &mut v.form;
+                            if i == CAL && f.calendar.in_history() {
+                                match k {
+                                    27 => f.calendar.action("history_back"),
+                                    38 => f.calendar.action("back"),
+                                    40 => f.calendar.action("forward"),
+                                    _ => return,
+                                }
+                                app.render(CAL);
+                                return;
+                            }
                             if i == CAL
                                 && f.calendar.event_name.is_some()
                                 && matches!(k, 27 | 13 | 83)
@@ -2261,7 +2297,9 @@ fn local_lyric_render() {
         Default::default(),
     );
     app.panel(DESK, &events);
-    let song = json!({"title":title,"artist":artist,"playing":false,"source":"local","timeline":{"position":100000000,"updated":0,"duration":(seconds*1e7) as i64}});
+    // Render into the test window without displaying playback metadata.
+    app.views[DESK].as_mut().unwrap().shown = true;
+    let song = json!({"title":title,"artist":artist,"playing":false,"source":"Salt Player for Windows.exe","timeline":{"position":100000000,"updated":0,"duration":(seconds*1e7) as i64}});
     app.media = song.clone();
     app.update();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -2279,6 +2317,9 @@ fn local_lyric_render() {
     println!("source={}, rows={}", app.lyric_source, app.lyrics.len());
     assert!(app.views[DESK].as_ref().unwrap().c.lyric_pixels() > 15);
     let mut positions = vec![10000, 60000, 137000, 170000, 225000];
+    if let Ok(value) = std::env::var("DG_TEST_POSITION") {
+        positions = vec![value.parse::<i64>().unwrap()];
+    }
     if std::env::var_os("DG_TEST_BILINGUAL").is_some() {
         let rows = &app.lyrics;
         let pairs = rows.iter().filter(|row| row.translation.is_some()).count();
@@ -2299,20 +2340,159 @@ fn local_lyric_render() {
         positions = vec![59497, 60000, 61163, 61164, 137000, 225000];
     }
     for ms in positions {
-        app.media = V::Null;
+        let stale = app.lyric_serial;
+        app.media = json!({"source":"com.bilibili.bilibiliPC","title":"test","artist":"","playing":true,"timeline":null});
         app.update();
         assert!(app.lyrics.is_empty());
         app.media = song.clone();
         app.media["timeline"]["position"] = json!(ms as i64 * 10000);
         app.update();
+        app.accept_lyrics(stale, Default::default(), "");
         assert!(!app.lyrics.is_empty());
         let panel = app.views[DESK].as_ref().unwrap();
         let count = panel.c.lyric_pixels();
-        app.lyrics = Default::default();
+        app.lyrics = lyrics::parse("[00:00]");
         app.render(DESK);
         let blank = app.views[DESK].as_ref().unwrap().c.lyric_pixels();
         assert!(count > blank + 15, "same as blank at {ms}");
         assert!(count > 15, "no visible lyrics at {ms}: {count}");
         println!("ms={ms}, pixels={count}");
+    }
+}
+
+#[test]
+#[ignore = "requires Windows Direct2D"]
+fn component_inspector_render() {
+    let events = tao::event_loop::EventLoopBuilder::<Msg>::with_user_event()
+        .with_any_thread(true)
+        .build();
+    let mut p = config::defaults();
+    p["Grid"]["sets"][0] = json!(components::CATALOG.iter().map(|c| c.id).collect::<Vec<_>>());
+    let mut cal = Panel::new(CAL, &events, &p);
+    cal.window.set_inner_size(LogicalSize::new(476., 566.));
+    let example = format!("agenda_note:{}:1", chrono::Local::now().date_naive());
+    for name in ["Calendar", "Agenda", "PlanDetail", "Pending"] {
+        if name == "Agenda" {
+            cal.form.calendar.test_history();
+        }
+        if name == "Pending" {
+            cal.form.calendar.action("history_back");
+            cal.form.calendar.action("agenda_filter:1");
+        }
+        if name == "PlanDetail" {
+            cal.form.calendar.action(&example);
+        }
+        cal.c.begin(&cal.window).unwrap();
+        calendar::draw(&mut cal.c, &mut cal.form.calendar, false, 1., &p, false);
+        cal.c.end(&cal.window).unwrap();
+        let cmd = match name {
+            "Calendar" => "memo_history",
+            "Agenda" | "Pending" => &example,
+            _ => "agenda_edit",
+        };
+        assert!(cal.c.hits.iter().any(|h| h.cmd == cmd));
+        if let Ok(dir) = std::env::var("DG_INSPECTOR_PREVIEW") {
+            cal.c
+                .export_test_frame(&std::path::Path::new(&dir).join(format!("{name}.png")));
+        }
+    }
+    let mut menu = Panel::new(MENU, &events, &p);
+    menu.c.begin(&menu.window).unwrap();
+    ui::menu(&mut menu.c);
+    menu.c.end(&menu.window).unwrap();
+    assert_eq!(
+        menu.c
+            .hits
+            .iter()
+            .map(|h| h.cmd.as_str())
+            .collect::<Vec<_>>(),
+        ["settings", "exit"]
+    );
+    if let Ok(dir) = std::env::var("DG_INSPECTOR_PREVIEW") {
+        menu.c
+            .export_test_frame(&std::path::Path::new(&dir).join("Menu.png"));
+    }
+    let mut panel = Panel::new(SETTINGS, &events, &p);
+    let d = json!({"o":p,"samples":{"work":sources::schedule("09:00-18:00",chrono::Local::now().time())},"memos":[{"label":"今天","text":"提交报告"},{"label":"1/3","text":"初期答辩"}]});
+    panel.form.action("details:Weather");
+    panel.window.set_inner_size(LogicalSize::new(964., 646.));
+    for enabled in [false, true] {
+        for key in ["Warnings", "Alerts", "Cooling"] {
+            panel.form.draft[key] = json!(enabled);
+        }
+        panel.c.begin(&panel.window).unwrap();
+        panel.form.draw(&mut panel.c, &d, 0);
+        panel.c.end(&panel.window).unwrap();
+        let has = |cmd: &str| panel.c.hits.iter().any(|h| h.cmd == cmd);
+        for (key, _) in components::quick::switches("Weather") {
+            assert!(!has(&format!("toggle:{key}")));
+        }
+        assert!(has("edit:WeatherMinutes"));
+        for cmd in [
+            "toggle:PriorityPulse",
+            "edit:CoolingDegrees",
+            "edit:Threshold",
+        ] {
+            assert_eq!(has(cmd), enabled, "{cmd}");
+        }
+        if enabled && let Ok(dir) = std::env::var("DG_INSPECTOR_PREVIEW") {
+            panel
+                .c
+                .export_test_frame(&std::path::Path::new(&dir).join("WeatherDetail.png"));
+        }
+    }
+    panel.form.tab = 4;
+    for width in [792., 440.] {
+        panel.window.set_inner_size(LogicalSize::new(width, 646.));
+        for component in components::CATALOG {
+            let id = component.id;
+            panel.form.tile = id.into();
+            for section in 0..3 {
+                panel.form.section = section;
+                panel.c.begin(&panel.window).unwrap();
+                panel.form.draw(&mut panel.c, &d, 0);
+                panel.c.end(&panel.window).unwrap();
+                let hits = &panel.c.hits;
+                assert!(
+                    !hits
+                        .iter()
+                        .any(|h| h.cmd.starts_with("component:") || h.cmd.starts_with("expand:"))
+                );
+                if width == 440. {
+                    let nav = hits.iter().find(|h| h.cmd == "tab:3").unwrap();
+                    let solo = hits.iter().find(|h| h.cmd == "solo").unwrap();
+                    assert!(nav.b[0] + nav.b[2] < solo.b[0]);
+                }
+                assert!(hits.iter().any(|h| h.cmd == "section:0"), "{id}");
+                assert!(hits.iter().any(|h| h.cmd == "section:1"), "{id}");
+                if section == 1 {
+                    assert!(
+                        hits.iter().any(|h| h.cmd == format!("grid:reset:{id}")),
+                        "{id}"
+                    );
+                }
+                if section == 0 {
+                    for (key, _) in components::quick::switches(id) {
+                        assert!(
+                            hits.iter().any(|h| h.cmd == format!("toggle:{key}")),
+                            "{id} {key}"
+                        );
+                    }
+                }
+                if let Ok(dir) = std::env::var("DG_INSPECTOR_PREVIEW")
+                    && matches!(
+                        (id, section, width as i32),
+                        ("RecentMemos", 0, 792)
+                            | ("Clock", 1, 792)
+                            | ("work", 0, 440)
+                            | ("Weather", 0, 792)
+                    )
+                {
+                    panel
+                        .c
+                        .export_test_frame(&std::path::Path::new(&dir).join(format!("{id}.png")));
+                }
+            }
+        }
     }
 }
