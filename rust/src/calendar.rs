@@ -459,8 +459,8 @@ pub fn draw(
     state: &mut Calendar,
     motion: bool,
     speed: f32,
-    alpha: u32,
-    radius: f32,
+    options: &crate::V,
+    pinned: bool,
 ) {
     let today = Local::now().date_naive();
     if state.drawn_on != Some(today) || state.slide.is_none() {
@@ -476,19 +476,15 @@ pub fn draw(
     };
     let w = c.w;
     let h = c.h;
-    c.boxed(
-        [1., 1., w - 2., h - 2.],
-        radius,
-        (alpha << 24) | 0x121e2d,
-        0x42ffffff,
-    );
+    crate::ui::panel_background(c, w, h, options);
     c.hit([0., 0., w, 53.], "drag");
-    let title_box = [12., 8., (w - 188.).min(158.), 38.];
+    crate::ui::pin(c, w - 204., pinned);
+    let title_box = [12., 8., (w - 220.).min(158.), 38.];
     c.hit(title_box, "picker");
     if inside(title_box, c.mouse) {
         c.fill(title_box, 9., 0x18a8d9ff)
     }
-    c.text([20., 8., w - 190., 38.], &title, 18., WHITE, true, -1);
+    c.text([20., 8., w - 225., 38.], &title, 18., WHITE, true, -1);
     for (i, (cmd, txt)) in [
         ("back", "‹"),
         ("today", "今天"),

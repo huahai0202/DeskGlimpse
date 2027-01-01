@@ -1,5 +1,35 @@
 use crate::{V, paint::*};
 
+pub fn panel_background(c: &mut Canvas, w: f32, h: f32, o: &V) {
+    let alpha = crate::config::alpha(&o["CalendarTransparency"]);
+    c.boxed(
+        [1., 1., w - 2., h - 2.],
+        o["Radius"].as_f64().unwrap_or(19.) as f32,
+        (alpha << 24) | 0x121e2d,
+        0x42ffffff,
+    );
+}
+
+pub fn pin(c: &mut Canvas, x: f32, pinned: bool) {
+    let b = [x, 11., 31., 31.];
+    if pinned || inside(b, c.mouse) {
+        c.fill(b, 10., if pinned { ACC } else { 0x24ffffff });
+    }
+    c.icon(
+        [x + 7., 18., 17., 17.],
+        if pinned { '\u{e77a}' } else { '\u{e718}' },
+        if pinned { INK } else { MUTED },
+    );
+    c.tip(
+        b,
+        "pin",
+        if pinned {
+            "取消置顶"
+        } else {
+            "窗口置顶"
+        },
+    );
+}
 pub fn menu(c: &mut Canvas) {
     c.boxed([0.5, 0.5, c.w - 1., c.h - 1.], 14., 0x40071324, 0x65ffffff);
     c.shadow = 0xe0000000;
@@ -348,12 +378,10 @@ pub fn alert(c: &mut Canvas, d: &V, pos: f32) -> f32 {
     let t = &d["weather"];
     let w = c.w;
     let h = c.h;
-    let dark = d["dark"] == true;
-    let fg = if dark { INK } else { WHITE };
-    let sub = if dark { 0xff284054 } else { MUTED };
-    let accent = if dark { 0xff005683 } else { ACC };
-    c.shadow = if dark { 0xafffffff } else { 0x9a030b16 };
-    c.fill([0., 0., w, h], 0., HIT_ALPHA);
+    let dark = false;
+    let (fg, sub, accent) = (WHITE, MUTED, ACC);
+    c.shadow = 0x9a030b16;
+    panel_background(c, w, h, &d["o"]);
     header(
         c,
         &format!("{} · 气象预警", s(&d["o"]["City"])),

@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 struct Timer {
     watch: bool,
+    laps: Vec<Duration>,
+    lap_index: usize,
     duration: u64,
     elapsed: Duration,
     start: Option<Instant>,
@@ -16,6 +18,8 @@ impl Default for Timer {
     fn default() -> Self {
         Self {
             watch: false,
+            laps: Vec::new(),
+            lap_index: 0,
             duration: 300,
             elapsed: Duration::ZERO,
             start: None,
@@ -44,6 +48,8 @@ impl Timer {
         true
     }
     fn reset(&mut self) {
+        self.laps.clear();
+        self.lap_index = 0;
         self.elapsed = Duration::ZERO;
         self.start = None
     }
@@ -61,6 +67,17 @@ impl Timer {
                 }
             }
             "reset" => self.reset(),
+            "extend" if !self.watch && self.start.is_some() => {
+                if self.duration <= 86339 {
+                    self.duration += 60;
+                }
+            }
+            "lap" if self.watch && self.start.is_some() => {
+                self.lap_index = self.laps.len();
+                self.laps.push(self.elapsed(t));
+            }
+            "older" => self.lap_index = self.lap_index.saturating_sub(1),
+            "newer" if self.lap_index + 1 < self.laps.len() => self.lap_index += 1,
             "watch" | "count" if self.start.is_none() && self.watch != (cmd == "watch") => {
                 self.watch = cmd == "watch";
                 self.reset()
@@ -78,12 +95,17 @@ impl Timer {
         }
     }
     fn label(&self) -> String {
-        let n = self.elapsed(Instant::now()).as_secs();
-        let v = if self.watch {
+        Self::format(self.seconds(Instant::now()))
+    }
+    fn seconds(&self, now: Instant) -> u64 {
+        let n = self.elapsed(now).as_secs();
+        if self.watch {
             n
         } else {
             self.duration.saturating_sub(n)
-        };
+        }
+    }
+    fn format(v: u64) -> String {
         format!("{:02}:{:02}:{:02}", v / 3600, v / 60 % 60, v % 60)
     }
     fn status(&self) -> &'static str {
@@ -118,11 +140,15 @@ pub struct Tools {
     light_job: bool,
     clip_job: bool,
     page: usize,
+    wheel_delta: f32,
     pub drag: Option<(usize, u32)>,
 }
 impl Tools {
     pub fn invalidate_screens(&mut self) {
         self.lights = V::Null;
+    }
+    pub fn can_pin(&self) -> bool {
+        self.audio() || matches!(self.active.as_str(), "timer" | "brightness" | "Pad")
     }
     pub fn audio(&self) -> bool {
         matches!(self.active.as_str(), "Audio" | "volume" | "mic")
@@ -176,12 +202,10 @@ impl Tools {
         self.clip_job = false;
         self.generation += 1;
         self.page = 0;
+        self.wheel_delta = 0.;
         self.drag = None;
     }
     pub fn sync(&mut self, p: &V, proxy: &Proxy) {
-        if !grid::has(p, "timer") {
-            self.timer = Timer::default()
-        }
         if grid::has(p, "brightness") && self.lights.is_null() {
             self.query("brightness", None, proxy)
         }
@@ -250,6 +274,35 @@ impl Tools {
     fn pages(&self) -> usize {
         self.rows().len().div_ceil(self.limit()).max(1)
     }
+    pub fn wheel(&mut self, amount: f32) -> &'static str {
+        if self.options
+            || self.drag.is_some()
+            || !matches!(self.active.as_str(), "clipboard" | "brightness")
+            || self.pages() < 2
+        {
+            return "";
+        }
+        match grid::wheel(&mut self.wheel_delta, amount) {
+            "page:prev" if self.page > 0 => "prev",
+            "page:next" if self.page + 1 < self.pages() => "next",
+            _ => "",
+        }
+    }
+    fn step_level(&self, cmd: &str) -> Option<(usize, u32)> {
+        if self.active != "brightness" || self.light_job || self.drag.is_some() {
+            return None;
+        }
+        let (key, index) = cmd.split_once(':')?;
+        let delta = match key {
+            "dim" => -5,
+            "brighten" => 5,
+            _ => return None,
+        };
+        let index = index.parse::<usize>().ok()?;
+        let value = self.rows().get(index)?["level"].as_u64()?.min(100) as i32;
+        let next = (value + delta).clamp(0, 100);
+        (next != value).then_some((index, next as u32))
+    }
     pub fn action(&mut self, cmd: &str, proxy: &Proxy) {
         let id = self.active.clone();
         if self.audio() || id == "Pad" {
@@ -268,6 +321,11 @@ impl Tools {
             return;
         }
         if !matches!(id.as_str(), "clipboard" | "brightness") {
+            return;
+        }
+        if let Some(step) = self.step_level(cmd) {
+            self.drag = Some(step);
+            self.release(proxy);
             return;
         }
         match cmd {
@@ -311,6 +369,9 @@ impl Tools {
             self.query("brightness", Some((key, pct)), proxy);
         }
     }
+    pub fn timer_sample(&self) -> V {
+        json!({"text":self.timer.label(),"sub":self.timer.status()})
+    }
     pub fn samples(&self, p: &V, v: &mut V) {
         if self.audio() {
             for (i, id) in ["volume", "mic"].into_iter().enumerate() {
@@ -322,9 +383,6 @@ impl Tools {
                     }
                 }
             }
-        }
-        if grid::has(p, "timer") {
-            v["timer"] = json!({"text":self.timer.label(),"sub":self.timer.status()})
         }
         if grid::has(p, "brightness") {
             let rows = self.lights["rows"]
@@ -348,7 +406,7 @@ impl Tools {
             v["brightness"] = json!({"text":if rows.is_empty(){if self.light_job{"读取中…"}else{"点击检测"}}else{&label},"sub":format!("{} 块可控屏幕",rows.len())})
         }
     }
-    pub fn panel(&self, c: &mut Canvas, state: &V) -> (f32, f32) {
+    pub fn panel(&self, c: &mut Canvas, state: &V, pinned: bool) -> (f32, f32) {
         let p = &state["o"];
         let w = 374.;
         let timer = self.active == "timer";
@@ -377,13 +435,11 @@ impl Tools {
             }
         };
         c.font = UI.into();
-        let alpha = crate::config::alpha(&p["Transparency"]).max(182);
-        c.boxed(
-            [1., 1., w - 2., h - 2.],
-            p["Radius"].as_f64().unwrap_or(18.) as f32,
-            (alpha << 24) | 0x121e2e,
-            LINE,
-        );
+        crate::ui::panel_background(c, w, h, p);
+        c.hit([1., 1., w - 2., 51.], "drag");
+        if self.can_pin() {
+            crate::ui::pin(c, w - 119., pinned);
+        }
         grid::badge(c, &self.active, 16., 13., 27., ACC);
         c.text(
             [52., 10., 180., 32.],
@@ -540,20 +596,29 @@ impl Tools {
                     .filter(|(index, _)| *index == i)
                     .map_or(current, |(_, n)| n);
                 c.song_text(
-                    [52., y + 4., w - 136., 28.],
+                    [52., y + 4., w - 201., 28.],
                     &format!("{}   ·   {}", s(&r["name"]), s(&r["kind"])),
                     13.,
                     WHITE,
                     true,
                 );
                 c.text(
-                    [w - 85., y + 4., 56., 28.],
+                    [w - 109., y + 4., 54., 28.],
                     &format!("{n}%"),
                     13.,
                     ACC,
                     true,
-                    1,
+                    0,
                 );
+                for (x, key, text) in [(w - 132., "dim", "−"), (w - 47., "brighten", "+")] {
+                    let b = [x, y + 5., 24., 24.];
+                    let cmd = format!("{key}:{i}");
+                    if self.step_level(&cmd).is_some() {
+                        button(c, b, &cmd, text, false)
+                    } else {
+                        c.text(b, text, 13., MUTED, false, 0);
+                    }
+                }
                 c.fill([31., y + 43., w - 62., 5.], 2.5, 0x45ffffff);
                 let len = (w - 62.) * n as f32 / 100.;
                 c.fill([31., y + 43., len, 5.], 2.5, ACC);
@@ -681,6 +746,30 @@ impl Tools {
             false,
         );
     }
+    fn dial(c: &Canvas, seconds: u64, progress: f32) {
+        let point = |step: f32, r: f32| {
+            let (sin, cos) = (step * std::f32::consts::TAU / 60.).sin_cos();
+            [63. + sin * r, 143. - cos * r]
+        };
+        c.boxed([24., 104., 78., 78.], 39., 0x0cffffff, LINE);
+        for i in 0..60 {
+            let major = i % 5 == 0;
+            let a = i as f32;
+            c.segment(
+                point(a, if major { 28. } else { 32. }),
+                point(a, 34.),
+                if major { MUTED } else { 0x50ffffff },
+            );
+            if a < progress * 60. {
+                c.segment(point(a, 39.), point((a + 1.).min(progress * 60.), 39.), ACC);
+            }
+        }
+        let min = (seconds % 3600) as f32 / 60.;
+        let sec = (seconds % 60) as f32;
+        c.segment(point(min, 0.), point(min, 18.), WHITE);
+        c.segment(point(sec, -5.), point(sec, 26.), ACC);
+        c.fill([60., 140., 6., 6.], 3., ACC);
+    }
     fn draw_timer(&self, c: &mut Canvas, w: f32) {
         let t = &self.timer;
         let running = t.start.is_some();
@@ -702,8 +791,28 @@ impl Tools {
                 )
             }
         }
-        c.text([0., 102., w, 58.], &t.label(), 36., WHITE, true, 0);
-        c.text([0., 156., w, 21.], t.status(), 12., ACC, false, 0);
+        let now = Instant::now();
+        let seconds = t.seconds(now);
+        let progress = if t.watch {
+            (seconds % 60) as f32 / 60.
+        } else {
+            seconds as f32 / t.duration as f32
+        };
+        Self::dial(c, seconds, progress);
+        c.text(
+            [109., 104., w - 123., 48.],
+            &Timer::format(seconds),
+            34.,
+            WHITE,
+            true,
+            0,
+        );
+        let status = if t.watch || t.done() {
+            t.status().to_owned()
+        } else {
+            format!("{}   ·   总计 {}", t.status(), Timer::format(t.duration))
+        };
+        c.text([109., 152., w - 123., 22.], &status, 12., ACC, false, 0);
         if !t.watch && !running {
             for (j, (n, label)) in [
                 (-3600, "−时"),
@@ -718,16 +827,55 @@ impl Tools {
             {
                 button(
                     c,
-                    [18. + j as f32 * 57., 186., 53., 29.],
+                    [18. + j as f32 * 57., 188., 53., 29.],
                     &format!("delta:{n}"),
                     label,
                     false,
                 )
             }
         } else if !t.watch {
-            let f = (t.elapsed(Instant::now()).as_secs_f32() / t.duration as f32).min(1.);
-            c.fill([20., 198., w - 40., 5.], 2.5, LINE);
-            c.fill([20., 198., (w - 40.) * f, 5.], 2.5, ACC);
+            let f = 1. - progress;
+            c.fill([20., 199., 246., 4.], 2., LINE);
+            c.fill([20., 199., 246. * f, 4.], 2., ACC);
+            if t.duration <= 86339 {
+                button(c, [279., 187., 76., 28.], "extend", "+1 分钟", false);
+            }
+        } else {
+            if running {
+                button(c, [279., 187., 76., 28.], "lap", "记圈", false);
+            }
+            let i = t.lap_index;
+            if let Some(&end) = t.laps.get(i) {
+                let lap = if i == 0 { end } else { end - t.laps[i - 1] };
+                if i > 0 {
+                    button(c, [18., 187., 28., 28.], "older", "‹", false);
+                }
+                if i + 1 < t.laps.len() {
+                    button(c, [237., 187., 28., 28.], "newer", "›", false);
+                }
+                c.text(
+                    [46., 187., 191., 28.],
+                    &format!(
+                        "第 {} 圈   {}.{:02}",
+                        i + 1,
+                        Timer::format(lap.as_secs()),
+                        lap.subsec_millis() / 10
+                    ),
+                    13.,
+                    WHITE,
+                    true,
+                    0,
+                );
+            } else {
+                c.text(
+                    [18., 187., 246., 28.],
+                    "开始后可记录每圈用时",
+                    12.,
+                    MUTED,
+                    false,
+                    0,
+                );
+            }
         }
         button(
             c,
@@ -871,4 +1019,95 @@ fn shared_audio_during_drag_and_external_changes() {
     assert_eq!(s["mic"]["text"], "18%");
     t.close();
     assert!(!t.audio_reply(0, json!([])));
+}
+
+#[test]
+fn extend_countdown_keeps_elapsed_time() {
+    let mut t = Timer::default();
+    let a = Instant::now();
+    t.action("toggle", a);
+    let b = a + Duration::from_secs(103);
+    assert_eq!(t.seconds(b), 197);
+    t.action("extend", b);
+    assert_eq!(t.seconds(b), 257);
+    t.action("toggle", b);
+    assert_eq!(t.seconds(b + Duration::from_secs(5)), 257);
+}
+#[test]
+fn lap_navigation_excludes_pause() {
+    let mut t = Timer::default();
+    let a = Instant::now();
+    t.action("watch", a);
+    for (cmd, ms) in [
+        ("toggle", 0),
+        ("lap", 1200),
+        ("toggle", 1500),
+        ("toggle", 3000),
+        ("lap", 4000),
+    ] {
+        t.action(cmd, a + Duration::from_millis(ms));
+    }
+    assert_eq!(t.laps[1] - t.laps[0], Duration::from_millis(1300));
+    t.action("older", a);
+    assert_eq!(t.lap_index, 0);
+    t.action("newer", a);
+    assert_eq!(t.lap_index, 1);
+    t.action("reset", a);
+    assert!(t.laps.is_empty());
+}
+#[test]
+fn level_step_bounds_and_busy() {
+    let mut p = Tools {
+        active: "brightness".into(),
+        lights: json!({"rows":[{"level":98},{"level":2}]}),
+        ..Default::default()
+    };
+    assert_eq!(p.step_level("brighten:0"), Some((0, 100)));
+    assert_eq!(p.step_level("dim:1"), Some((1, 0)));
+    assert_eq!(p.step_level("dim:2"), None);
+    p.light_job = true;
+    assert_eq!(p.step_level("dim:1"), None);
+}
+#[test]
+fn clipboard_wheel_stops_at_ends() {
+    let mut p = Tools {
+        active: "clipboard".into(),
+        clips: json!({"rows":[1,2,3,4,5,6,7]}),
+        ..Default::default()
+    };
+    assert_eq!(p.wheel(1.), "");
+    assert_eq!(p.wheel(-0.5), "");
+    assert_eq!(p.wheel(-0.5), "next");
+    p.page = 1;
+    assert_eq!(p.wheel(-1.), "");
+    assert_eq!(p.wheel(1.), "prev");
+    p.options = true;
+    assert_eq!(p.wheel(1.), "");
+}
+
+#[test]
+fn pin_only_long_lived_tools() {
+    let mut tools = Tools::default();
+    for id in ["timer", "brightness", "Pad", "volume", "mic", "Audio"] {
+        tools.active = id.into();
+        assert!(tools.can_pin());
+    }
+    for id in ["clipboard", "capture", "Weather", "Media"] {
+        tools.active = id.into();
+        assert!(!tools.can_pin());
+    }
+}
+#[test]
+fn closing_timer_does_not_stop_it() {
+    let mut tools = Tools::default();
+    let start = Instant::now();
+    tools.timer.action("toggle", start);
+    tools.close();
+    assert_eq!(
+        tools
+            .timer
+            .elapsed(start + Duration::from_secs(7))
+            .as_secs(),
+        7
+    );
 }

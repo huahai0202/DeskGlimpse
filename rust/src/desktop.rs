@@ -267,6 +267,55 @@ fn origin(a: Rect, sw: i32, sh: i32, dpi: f64, o: &V, missing: bool) -> (i32, i3
     };
     clamp_xy(a, sw, sh, x, y)
 }
+pub fn avoid_pinned(w: &Window, area: Rect, panels: &[Rect]) {
+    let r = rect(w);
+    let (width, height) = (r.right - r.left, r.bottom - r.top);
+    let free = |x: i32, y: i32| {
+        panels
+            .iter()
+            .all(|p| x >= p.right || x + width <= p.left || y >= p.bottom || y + height <= p.top)
+    };
+    if free(r.left, r.top) {
+        return;
+    }
+    let gap = (8. * w.scale_factor()) as i32;
+    for p in panels {
+        for (x, y) in [
+            (p.left - width - gap, r.top),
+            (p.right + gap, r.top),
+            (r.left, p.bottom + gap),
+            (r.left, p.top - height - gap),
+        ] {
+            let (x, y) = clamp_xy(area, width, height, x, y);
+            if free(x, y) {
+                unsafe {
+                    SetWindowPos(w.hwnd(), 0, x, y, 0, 0, 0x15);
+                }
+                return;
+            }
+        }
+    }
+}
+// Preserve the dragged position when switching pages or changing panel size.
+pub fn resize_panel(w: &Window, width: f64, height: f64) {
+    let r = rect(w);
+    let a = screens()
+        .into_iter()
+        .max_by_key(|s| {
+            let b = s.bounds;
+            (b.right.min(r.right) - b.left.max(r.left)).max(0) as i64
+                * (b.bottom.min(r.bottom) - b.top.max(r.top)).max(0) as i64
+        })
+        .unwrap()
+        .work;
+    let dpi = w.scale_factor();
+    let sw = ((width * dpi).ceil() as i32).min(a.right - a.left);
+    let sh = ((height * dpi).ceil() as i32).min(a.bottom - a.top);
+    let (x, y) = clamp_xy(a, sw, sh, r.left, r.top);
+    unsafe {
+        SetWindowPos(w.hwnd(), 0, x, y, sw, sh, 0x14);
+    }
+}
 pub fn position(w: &Window, width: f64, height: f64, under: Option<&Window>, m: &Screen, o: &V) {
     let dpi = w.scale_factor();
     let a = m.work;

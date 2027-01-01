@@ -12,6 +12,9 @@ impl App {
             );
         }
         self.tools.samples(&self.p, &mut samples);
+        if grid::has(&self.p, "timer") {
+            samples["timer"] = self.timer_tools.timer_sample();
+        }
         samples
     }
     pub(crate) fn components_animated(&self) -> bool {
