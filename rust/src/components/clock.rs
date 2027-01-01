@@ -1,15 +1,11 @@
 use crate::paint::*;
 use chrono::{Datelike, Local};
-pub(super) fn draw(
-    c: &mut Canvas,
-    super::View {
-        data, h, fg: col, ..
-    }: super::View,
-) {
-    let dark = data["dark"] == true;
+pub(super) fn draw(c: &mut Canvas, super::View { h, fg: col, .. }: super::View) {
+    let dark = col == INK;
     let (x, y) = (0., (h - 60.) / 2.);
     let now = Local::now();
     let date = [x, y + 39., 144., 26.];
+    c.hit([0., 0., 144., h], "expand:Clock");
     c.hit(date, "calendar");
     let hot = c.hovered().is_some_and(|hit| hit.cmd == "calendar");
     if hot {

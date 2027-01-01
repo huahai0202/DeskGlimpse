@@ -36,7 +36,7 @@ unsafe extern "system" {
         show: i32,
     ) -> isize;
 }
-fn open_settings(uri: PCWSTR) {
+pub(crate) fn open_settings(uri: PCWSTR) {
     unsafe {
         ShellExecuteW(
             0,
@@ -449,14 +449,14 @@ impl Focus {
                 Some(now + Duration::from_secs(self.remaining))
             }
         }
-        json!({"title":if self.rest{"休息时间"}else{"番茄专注"},"text":format!("{:02}:{:02}",self.remaining/60,self.remaining%60),"sub":if self.deadline.is_some(){"暂停"}else if self.remaining==full{"开始"}else{"继续"}})
+        json!({"progress":1.-self.remaining as f64/full as f64,"title":if self.rest{"休息时间"}else{"番茄专注"},"text":format!("{:02}:{:02}",self.remaining/60,self.remaining%60),"sub":if self.deadline.is_some(){"暂停"}else if self.remaining==full{"开始"}else{"继续"}})
     }
 }
 #[link(name = "user32")]
 unsafe extern "system" {
     fn MessageBeep(kind: u32) -> i32;
 }
-fn notify() {
+pub(crate) fn notify() {
     unsafe {
         MessageBeep(0x40);
     }
@@ -563,7 +563,7 @@ impl LocalData {
         } else {
             format!("已使用 {} 分钟", seconds / 60)
         };
-        json!({"text":label,"sub":"点击重置 · 空闲 3 分钟重置"})
+        json!({"text":label,"progress":seconds as f64/mins(spec,45) as f64,"sub":"点击重置 · 空闲 3 分钟重置"})
     }
 }
 type Job = (u64, &'static str, V);

@@ -836,7 +836,7 @@ impl Form {
         c.clip([0., top, w, view]);
         let mut y = top - self.pos;
         if self.tab == 4 {
-            self.pinned = width >= 652. && view >= 405.;
+            self.pinned = crate::grid::pin_inspector(width, view);
             if std::mem::take(&mut self.locate_tile) && self.pinned {
                 self.pos = crate::grid::scroll_to(&self.draft, &self.tile, view);
                 y = top - self.pos;
@@ -847,7 +847,7 @@ impl Form {
             let scale = self.draft["Scale"].as_f64().unwrap_or(100.) as f32 / 100.;
             let split = width >= 662.;
             let preview_w = width;
-            let preview_h: f32 = 168.;
+            let preview_h: f32 = if split { 137. } else { 168. };
             let zoom = scale.min((preview_w - 32.) / a).min((preview_h - 26.) / b);
             c.boxed(
                 [x, y, preview_w, preview_h],
@@ -883,7 +883,8 @@ impl Form {
                 false,
                 1,
             );
-            y += preview_h + 14.;
+            y += preview_h + 12.;
+            y += crate::grid::global_background(c, &self.draft, x, y, width) + 12.;
             let cw = if split { (width - 14.) / 2. } else { width };
             let card_h = 245.;
             let (a, b) = if split {

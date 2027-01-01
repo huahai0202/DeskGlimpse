@@ -1,38 +1,45 @@
 <p align="center">
-  <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v4.3.0 · Windows 11 原生 Rust 透明桌面组件">
+  <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v4.4.0 · Windows 11 原生 Rust 透明桌面组件">
 </p>
 
 <p align="center">
-  <a href="https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse-Setup-x64.msi"><img src="docs/setup.svg" width="220" alt="下载中文安装版 MSI"></a>
+  <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.4.0/DeskGlimpse-Setup-4.4.0-x64.exe"><img src="docs/setup.svg" width="220" alt="下载中文安装版 EXE"></a>
   <a href="https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse.exe"><img src="docs/download.svg" width="220" alt="下载单文件版 EXE"></a>
 </p>
 
 <p align="center">
-  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.3.0">v4.3.0 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">运行说明</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
+  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.4.0">v4.4.0 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">运行说明</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
 </p>
 
 **DeskGlimpse** 是一款适用于 Windows 11 的透明桌面工具。你可以把时间、天气和设备电量放在第一页，把番茄钟和系统性能放在第二页，也可以只留一个音乐播放器。滚动鼠标滚轮即可翻页。
 
-**[下载安装版（含可选电量服务）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.3.0/DeskGlimpse-Setup-x64.msi)** · [下载免安装版](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.3.0/DeskGlimpse.exe) · [更新说明与 SHA-256 校验值](https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.3.0)
+**[下载安装版（Windows x64）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.4.0/DeskGlimpse-Setup-4.4.0-x64.exe)** · [下载免安装版](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.4.0/DeskGlimpse.exe) · [更新说明与 SHA-256 校验值](https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.4.0)
 
 双击单个 EXE 即可运行。界面由 Rust、Win32、Direct2D 和 DirectWrite 实现，无需 WebView2 或 .NET。主程序使用普通权限，可选的手柄电量服务也集成在同一文件中。
 
-## v4.3.0 新增功能
+## v4.4.0 更新
 
-- **自由分页**　从 23 个组件中挑选常用项。进入「展开整理」新增页面，跨页拖动组件，或删除空页。第一页没放满也能用下一页。
+- 新增计时器、剪贴板、屏幕亮度、截图与录屏，共 27 个组件。外接屏幕需支持 DDC/CI。
+- 支持全局和逐组件背景颜色、透明度设置。优化二级面板与右键菜单，移除打开时的明暗渐变。
+- 采用黑白图标和单页 EXE 安装向导，支持修复和卸载。主程序按当前用户安装，保留个人设置及备忘。
+
+## 主要功能
+
+- **自由分页**　从 27 个组件中挑选常用项。进入「展开整理」新增页面，跨页拖动组件，或删除空页。第一页没放满也能用下一页。
 - **主题与布局**　六种主题色，支持单列、双列、跨列及每个组件独立的大小、颜色和不透明度。可选择显示器、拖动定位、吸附边缘或锁定位置。
 - **桌面快捷操作**　直接开关移动热点、调整音量、切换麦克风静音。网络延迟可测网关、指定 IPv4，或测量 ChatGPT 网站的 HTTPS 响应时间。
 - **Codex 额度**　通过本机 Cockpit Tools CLI 查看脱敏账号、5 小时和每周剩余额度。浏览账号后需确认才能切换。
 - **本地备份**　保存设置、备忘或休息日时，程序会尝试在 `%LOCALAPPDATA%\DeskGlimpse\Backups` 保留当前和上一份文件。备忘为明文，请勿公开分享备份。
 
-## 23 个组件
+## 27 个组件
 
 | 用途 | 可选组件 |
 | --- | --- |
 | 日程与天气 | 时间与日期、天气与气温、近期备忘、倒数日、下班倒计时、休假倒计时 |
 | 设备与音频 | 蓝牙耳机、手柄、音乐播放器、输出音量、麦克风、音频频谱 |
-| 专注与时间 | 番茄钟、久坐提醒、时间进度、开机时长 |
+| 专注与时间 | 计时器、番茄钟、久坐提醒、时间进度、开机时长 |
 | 网络与系统 | 实时网速、网络延迟、移动热点、系统性能、硬件温度、磁盘空间 |
+| 桌面工具 | 剪贴板、屏幕亮度、截图与录屏 |
 | 开发工具 | Codex 额度 |
 
 [查看组件用法和数据来源](rust/README.md#自由组合布局)
@@ -57,9 +64,7 @@
 
 ## 一个程序，两种运行方式
 
-**安装版**　退出旧版桌面程序，双击 `DeskGlimpse-Setup-x64.msi`。中文向导支持选择目录，默认安装到当前用户的 `%LOCALAPPDATA%\Programs\DeskGlimpse`，创建桌面和开始菜单快捷方式。若旧版启用了登录启动，请在新版「通用」页重新保存启动设置。
-
-**可选电量服务**　已有服务的电脑无需重复安装。首次使用黑武士 4 白灯电量直读时，先确认飞智过滤驱动已安装，再从开始菜单打开「DeskGlimpse 电量服务安装（可选）」并授权。主程序和通过 MSI 安装的服务可在 Windows「已安装的应用」中分别卸载。卸载主程序前请关闭登录启动，卸载会保留个人设置。
+**安装版**　退出桌面程序，运行 DeskGlimpse-Setup-4.4.0-x64.exe。安装向导使用 .NET Framework 4.8，默认按当前用户安装。旧 MSI 版请先卸载或选择不同目录。新版可通过 Windows「已安装的应用」修复或卸载。
 
 **免安装版**　双击 `DeskGlimpse.exe` 以普通权限显示桌面组件。时钟、天气、音乐、耳机和手柄 DInput 模式都可直接使用。
 
@@ -149,6 +154,6 @@ cargo build --locked --release
 
 构建只生成一个 `DeskGlimpse.exe`，位于 Cargo 目标目录的 `release` 子目录。服务使用同一文件的 `--battery-service` 入口。详见 [Rust 模块说明](rust/README.md#开发)。
 
-生成中文安装包请参阅 [MSI 构建说明](installer/README.md)。
+生成中文安装包请参阅 [EXE 安装包构建说明](installer/README.md)。
 
 手柄通信参考 [Wireless-Device-Battery-Monitor-CN 的 Vader 4 协议说明](https://github.com/fuyue521/Wireless-Device-Battery-Monitor-CN/blob/main/docs/flydigi_vader4.md)。图标外观参考 [vivo TWS 4](https://shop.vivo.com.cn/product/10009469) 和 [黑武士 4 Pro 黑旗联名款](https://furper.com/products/flydigi-vader-4-pro-wireless-gaming-controller)。

@@ -7,7 +7,7 @@ use crate::{
 };
 #[cfg(test)]
 use editor::symbol;
-pub use editor::{badge, editor, scroll_to};
+pub use editor::{badge, compact_style, editor, global_background, pin_inspector, scroll_to};
 pub use layout::{BoardMotion, draw, init_pages, overview, paginate, wheel};
 #[cfg(test)]
 use layout::{FOOTER, board_size, layout};
@@ -266,13 +266,27 @@ pub fn solo(p: &mut V, id: &str) {
 const COLORS: [u32; 6] = [
     0, 0xff87d9ff, 0xffc4afff, 0xffffb292, 0xffffdb81, 0xff92e4cd,
 ];
+const BACKGROUNDS: [u32; 6] = [
+    0xff101722, 0xff244c70, 0xff514177, 0xff773e50, 0xff75512d, 0xff205957,
+];
+const GLOBAL: &str = "*";
+fn background(p: &V, id: &str) -> u32 {
+    let a = style(p, id, "bgOpacity") as u32;
+    (BACKGROUNDS[style(p, id, "bgColor")] & 0xffffff) | ((a * 255 + 5) / 10 << 24)
+}
 pub fn style(p: &V, id: &str, k: &str) -> usize {
     let n = p["Grid"]["style"][index(p)][id][k]
         .as_u64()
+        .or_else(|| match k {
+            "bgOpacity" | "bgColor" => p["Grid"]["background"][k].as_u64(),
+            _ => None,
+        })
         .map(|n| n as usize);
     match k {
         "span" => n.unwrap_or(components::get(id).is_some_and(|c| c.wide) as usize) % 2,
         "size" => n.unwrap_or(1) % 3,
+        "bgColor" => n.unwrap_or(0) % BACKGROUNDS.len(),
+        "bgOpacity" => n.unwrap_or(0).min(10),
         "color" => n.unwrap_or(0) % COLORS.len(),
         _ => n.unwrap_or(0) % 5,
     }
@@ -288,6 +302,15 @@ pub fn change(p: &mut V, cmd: &str, sel: &mut String) {
             {
                 if let Some(component) = components::get(key) {
                     component.select(p, j);
+                }
+            }
+        }
+        "applyBackground" => {
+            // Keep order, size, foreground and all other per-component preferences.
+            if let Some(styles) = p["Grid"]["style"][i].as_object_mut() {
+                for item in styles.values_mut().filter_map(V::as_object_mut) {
+                    item.remove("bgColor");
+                    item.remove("bgOpacity");
                 }
             }
         }
@@ -323,16 +346,36 @@ pub fn change(p: &mut V, cmd: &str, sel: &mut String) {
                 .retain(|k| k != id);
             sel.clear()
         }
-        "size" | "span" | "color" | "opacity" => {
+        "size" | "span" | "color" | "opacity" | "bgColor" | "bgOpacity" => {
             let (id, choice) = id.split_once(':').unwrap_or((id, ""));
             let n = style(p, id, op);
             let max = match op {
                 "size" => 3,
                 "span" => 2,
                 "color" => COLORS.len(),
+                "bgColor" => BACKGROUNDS.len(),
+                "bgOpacity" => 11,
                 _ => 5,
             };
-            p["Grid"]["style"][i][id][op] = json!(
+            let bg = matches!(op, "bgColor" | "bgOpacity");
+            let color = style(p, id, "bgColor");
+            let opacity = style(p, id, "bgOpacity");
+            let target = if id == GLOBAL && bg {
+                &mut p["Grid"]["background"]
+            } else if has(p, id) {
+                &mut p["Grid"]["style"][i][id]
+            } else {
+                return;
+            };
+            if bg {
+                target["bgColor"] = json!(color);
+                target["bgOpacity"] = json!(if op == "bgColor" && opacity == 0 {
+                    5
+                } else {
+                    opacity
+                });
+            }
+            target[op] = json!(
                 choice
                     .parse::<usize>()
                     .ok()
@@ -599,13 +642,69 @@ mod tests {
         assert_eq!(style(&f.draft, "Clock", "color"), 0);
     }
     #[test]
+    fn background_is_independent_and_resets_without_changing_neighbors() {
+        let mut f = Form::new(&config::defaults());
+        unify(&mut f.draft);
+        f.action("grid:bgColor:Clock:3");
+        f.action("grid:bgOpacity:Clock:8");
+        f.action("grid:opacity:Clock:2");
+        assert_eq!(background(&f.draft, "Clock"), 0xcc773e50);
+        assert_eq!(background(&f.draft, "Audio") >> 24, 0);
+        let d = json!({"o":f.draft});
+        let (_, pages) = layout(&d);
+        let clock = &pages[0].tiles[0];
+        assert!((clock.w * clock.z - 220.).abs() < 0.01);
+        f.action("grid:bgOpacity:Clock:0");
+        assert_eq!(background(&f.draft, "Clock") >> 24, 0);
+        assert_eq!(style(&f.draft, "Clock", "opacity"), 2);
+        f.action("grid:reset:Clock");
+        assert_eq!(style(&f.draft, "Clock", "bgColor"), 0);
+        assert_eq!(style(&f.draft, "Clock", "opacity"), 0);
+    }
+    #[test]
+    fn global_background_inherits_and_only_explicit_apply_replaces_overrides() {
+        let original = config::defaults();
+        let mut f = Form::new(&original);
+        unify(&mut f.draft);
+        f.action("grid:size:Clock:2");
+        f.action("grid:color:Clock:3");
+        f.action("grid:bgColor:Clock:1");
+        f.action("grid:bgOpacity:Audio:0");
+        f.action("grid:bgColor:*:5");
+        f.action("grid:bgOpacity:*:8");
+        assert_eq!(background(&f.draft, "Clock"), 0x80244c70);
+        assert_eq!(background(&f.draft, "Audio") >> 24, 0);
+        f.action("grid:add:net");
+        assert_eq!(background(&f.draft, "net"), 0xcc205957);
+        let order = ids(&f.draft).to_vec();
+        f.action("grid:applyBackground");
+        let saved = config::draft(&original, &f.msg(), false).unwrap();
+        for component in CATALOG {
+            assert_eq!(background(&saved, component.id), 0xcc205957);
+        }
+        assert_eq!(style(&saved, "Clock", "size"), 2);
+        assert_eq!(style(&saved, "Clock", "color"), 3);
+        assert_eq!(ids(&saved), order);
+        f.action("grid:bgOpacity:Clock:0");
+        assert_eq!(background(&f.draft, "Clock") >> 24, 0);
+        f.action("grid:reset:Clock");
+        assert_eq!(background(&f.draft, "Clock"), 0xcc205957);
+        f.action("grid:bgOpacity:*:0");
+        assert_eq!(background(&f.draft, "Clock") >> 24, 0);
+    }
+    #[test]
     fn catalog_roundtrip_and_no_duplicates() {
         let p = config::defaults();
         let mut f = Form::new(&p);
         unify(&mut f.draft);
         for k in CATALOG.iter().map(|c| c.id) {
             f.action(&format!("grid:add:{k}"));
+            assert_eq!(background(&f.draft, k) >> 24, 0);
+            f.action(&format!("grid:bgColor:{k}:5"));
+            assert_eq!(background(&f.draft, k), 0x80205957);
+            f.action(&format!("grid:bgOpacity:{k}:10"));
             f.action(&format!("grid:opacity:{k}"));
+            assert_eq!(background(&f.draft, k), 0xff205957);
             f.action(&format!("grid:span:{k}"));
         }
         assert_eq!(ids(&f.draft).len(), CATALOG.len());

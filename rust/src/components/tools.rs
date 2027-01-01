@@ -1,0 +1,874 @@
+use super::View;
+use crate::{
+    Msg, Proxy, V, grid, json,
+    paint::*,
+    ui::{button, s},
+};
+use std::time::{Duration, Instant};
+
+struct Timer {
+    watch: bool,
+    duration: u64,
+    elapsed: Duration,
+    start: Option<Instant>,
+}
+impl Default for Timer {
+    fn default() -> Self {
+        Self {
+            watch: false,
+            duration: 300,
+            elapsed: Duration::ZERO,
+            start: None,
+        }
+    }
+}
+impl Timer {
+    fn elapsed(&self, t: Instant) -> Duration {
+        self.elapsed
+            + self
+                .start
+                .map_or(Duration::ZERO, |a| t.saturating_duration_since(a))
+    }
+    fn done(&self) -> bool {
+        !self.watch && self.elapsed.as_secs() >= self.duration
+    }
+    fn tick(&mut self, t: Instant) -> bool {
+        if self.start.is_none() {
+            return false;
+        }
+        if !self.watch && self.elapsed(t).as_secs() >= self.duration {
+            self.elapsed = Duration::from_secs(self.duration);
+            self.start = None;
+            crate::sources::notify();
+        }
+        true
+    }
+    fn reset(&mut self) {
+        self.elapsed = Duration::ZERO;
+        self.start = None
+    }
+    fn action(&mut self, cmd: &str, t: Instant) {
+        match cmd {
+            "toggle" => {
+                if self.start.is_some() {
+                    self.elapsed = self.elapsed(t);
+                    self.start = None
+                } else {
+                    if self.done() {
+                        self.reset()
+                    }
+                    self.start = Some(t)
+                }
+            }
+            "reset" => self.reset(),
+            "watch" | "count" if self.start.is_none() && self.watch != (cmd == "watch") => {
+                self.watch = cmd == "watch";
+                self.reset()
+            }
+            _ if !self.watch && self.start.is_none() => {
+                if let Some(delta) = cmd
+                    .strip_prefix("delta:")
+                    .and_then(|n| n.parse::<i64>().ok())
+                {
+                    self.duration = self.duration.saturating_add_signed(delta).clamp(1, 86399);
+                    self.reset();
+                }
+            }
+            _ => {}
+        }
+    }
+    fn label(&self) -> String {
+        let n = self.elapsed(Instant::now()).as_secs();
+        let v = if self.watch {
+            n
+        } else {
+            self.duration.saturating_sub(n)
+        };
+        format!("{:02}:{:02}:{:02}", v / 3600, v / 60 % 60, v % 60)
+    }
+    fn status(&self) -> &'static str {
+        if self.done() {
+            "时间到"
+        } else if self.start.is_some() {
+            if self.watch {
+                "秒表计时中"
+            } else {
+                "倒计时中"
+            }
+        } else if !self.elapsed.is_zero() {
+            "已暂停"
+        } else if self.watch {
+            "秒表"
+        } else {
+            "倒计时"
+        }
+    }
+}
+#[derive(Default)]
+pub struct Tools {
+    pub active: String,
+    pub options: bool,
+    pub error: bool,
+    timer: Timer,
+    sound: V,
+    audio_worker: Option<std::sync::mpsc::Sender<String>>,
+    lights: V,
+    clips: V,
+    generation: u64,
+    light_job: bool,
+    clip_job: bool,
+    page: usize,
+    pub drag: Option<(usize, u32)>,
+}
+impl Tools {
+    pub fn invalidate_screens(&mut self) {
+        self.lights = V::Null;
+    }
+    pub fn audio(&self) -> bool {
+        matches!(self.active.as_str(), "Audio" | "volume" | "mic")
+    }
+    pub fn audio_reply(&mut self, g: u64, v: V) -> bool {
+        if self.generation != g || self.sound == v {
+            return false;
+        }
+        self.sound = v;
+        true
+    }
+    fn listen(&mut self, proxy: &Proxy) {
+        let (sender, rx) = std::sync::mpsc::channel::<String>();
+        self.audio_worker = Some(sender);
+        let tx = proxy.clone();
+        let g = self.generation;
+        std::thread::spawn(move || {
+            let mut command = String::new();
+            let mut last = None;
+            loop {
+                let v = crate::sound::panel_state(&command);
+                if last.as_ref() != Some(&v) || !command.is_empty() {
+                    last = Some(v.clone());
+                    if tx.send_event(Msg::AudioPanel(g, v)).is_err() {
+                        break;
+                    }
+                }
+                command = match rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(op) => op,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => String::new(),
+                    Err(_) => break,
+                };
+            }
+        });
+    }
+    fn sound_action(&self, op: String) {
+        if let Some(tx) = &self.audio_worker {
+            let _ = tx.send(op);
+        }
+    }
+    pub fn tick(&mut self, now: Instant) -> bool {
+        self.timer.tick(now)
+    }
+    pub fn close(&mut self) {
+        self.audio_worker = None;
+        self.sound = V::Null;
+        self.options = false;
+        self.error = false;
+        self.active.clear();
+        self.clips = V::Null;
+        self.clip_job = false;
+        self.generation += 1;
+        self.page = 0;
+        self.drag = None;
+    }
+    pub fn sync(&mut self, p: &V, proxy: &Proxy) {
+        if !grid::has(p, "timer") {
+            self.timer = Timer::default()
+        }
+        if grid::has(p, "brightness") && self.lights.is_null() {
+            self.query("brightness", None, proxy)
+        }
+    }
+    pub fn open(&mut self, id: &str, proxy: &Proxy) {
+        self.close();
+        self.active = id.to_owned();
+        self.options = !matches!(
+            id,
+            "timer" | "clipboard" | "brightness" | "Pad" | "volume" | "mic" | "Audio" | "capture"
+        );
+        if self.audio() {
+            self.listen(proxy)
+        }
+        if matches!(id, "brightness" | "clipboard") {
+            self.query(id, None, proxy)
+        }
+    }
+    fn query(&mut self, id: &str, request: Option<(String, u32)>, proxy: &Proxy) {
+        let clip = id == "clipboard";
+        let flag = if clip {
+            &mut self.clip_job
+        } else {
+            &mut self.light_job
+        };
+        if *flag {
+            return;
+        }
+        *flag = true;
+        let serial = self.generation;
+        let tx = proxy.clone();
+        std::thread::spawn(move || {
+            let job = request.as_ref().map(|(key, n)| (key.as_str(), *n));
+            let data = if clip {
+                crate::clip_history::read(job.map(|(key, _)| key))
+            } else {
+                crate::brightness::scan(job)
+            };
+            let _ = tx.send_event(Msg::Tool(clip, serial, data));
+        });
+    }
+    pub fn receive(&mut self, clip: bool, serial: u64, data: V) {
+        if clip {
+            if serial != self.generation || self.active != "clipboard" {
+                return;
+            }
+            self.clips = data;
+            self.clip_job = false
+        } else {
+            self.light_job = false;
+            self.lights = data
+        }
+        self.page = self.page.min(self.pages() - 1);
+    }
+    fn rows(&self) -> &[V] {
+        let v = if self.active == "clipboard" {
+            &self.clips
+        } else {
+            &self.lights
+        };
+        v["rows"].as_array().map_or(&[], |v| v.as_slice())
+    }
+    fn limit(&self) -> usize {
+        if self.active == "clipboard" { 6 } else { 4 }
+    }
+    fn pages(&self) -> usize {
+        self.rows().len().div_ceil(self.limit()).max(1)
+    }
+    pub fn action(&mut self, cmd: &str, proxy: &Proxy) {
+        let id = self.active.clone();
+        if self.audio() || id == "Pad" {
+            match cmd {
+                "out:mute" | "in:mic" if self.audio() => self.sound_action(cmd.into()),
+                "bluetooth" => {
+                    crate::sources::open_settings(windows::core::w!("ms-settings:bluetooth"))
+                }
+                "sound" => crate::sources::open_settings(windows::core::w!("ms-settings:sound")),
+                _ => {}
+            }
+            return;
+        }
+        if id == "timer" {
+            self.timer.action(cmd, Instant::now());
+            return;
+        }
+        if !matches!(id.as_str(), "clipboard" | "brightness") {
+            return;
+        }
+        match cmd {
+            "refresh" => self.query(&id, None, proxy),
+            "prev" => self.page = self.page.saturating_sub(1),
+            "next" => self.page = (self.page + 1).min(self.pages() - 1),
+            _ => {
+                if let Some(n) = cmd
+                    .strip_prefix("copy:")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    && id == "clipboard"
+                    && let Some(row) = self.rows().get(n)
+                {
+                    self.query(&id, Some((s(&row["id"]).into(), 0)), proxy);
+                }
+            }
+        }
+    }
+    pub fn slide(&mut self, k: &str, pos: f32) {
+        if let Some(i) = k
+            .strip_prefix("level:")
+            .and_then(|n| n.parse::<usize>().ok())
+        {
+            self.drag = Some((i, (pos.clamp(0., 1.) * 100.).round() as u32));
+        }
+    }
+    pub fn release(&mut self, proxy: &Proxy) {
+        if self.audio() {
+            if let Some((i, pct)) = self.drag.take() {
+                let key = if i == 0 { "out" } else { "in" };
+                self.sound_action(format!("{key}:level:{pct}"))
+            }
+            return;
+        }
+        if let Some((i, pct)) = self.drag.take()
+            && self.active == "brightness"
+            && let Some(row) = self.rows().get(i)
+        {
+            let key = s(&row["id"]).to_owned();
+            self.lights["rows"][i]["level"] = json!(pct);
+            self.query("brightness", Some((key, pct)), proxy);
+        }
+    }
+    pub fn samples(&self, p: &V, v: &mut V) {
+        if self.audio() {
+            for (i, id) in ["volume", "mic"].into_iter().enumerate() {
+                if grid::has(p, id) && self.sound[i].is_object() {
+                    v[id] = self.sound[i].clone();
+                    if let Some((_, n)) = self.drag.filter(|(key, _)| *key == i) {
+                        v[id]["text"] = json!(format!("{n}%"));
+                        v[id]["progress"] = json!(n as f32 / 100.);
+                    }
+                }
+            }
+        }
+        if grid::has(p, "timer") {
+            v["timer"] = json!({"text":self.timer.label(),"sub":self.timer.status()})
+        }
+        if grid::has(p, "brightness") {
+            let rows = self.lights["rows"]
+                .as_array()
+                .map_or(&[][..], |a| a.as_slice());
+            let label = rows
+                .iter()
+                .take(3)
+                .enumerate()
+                .map(|(i, r)| {
+                    let n = self
+                        .drag
+                        .filter(|(idx, _)| self.active == "brightness" && *idx == i)
+                        .map_or(r["level"].as_u64().unwrap_or_default(), |(_, val)| {
+                            val as u64
+                        });
+                    format!("{n}%")
+                })
+                .collect::<Vec<_>>()
+                .join("  ·  ");
+            v["brightness"] = json!({"text":if rows.is_empty(){if self.light_job{"读取中…"}else{"点击检测"}}else{&label},"sub":format!("{} 块可控屏幕",rows.len())})
+        }
+    }
+    pub fn panel(&self, c: &mut Canvas, state: &V) -> (f32, f32) {
+        let p = &state["o"];
+        let w = 374.;
+        let timer = self.active == "timer";
+        let clip = self.active == "clipboard";
+        let line = if clip { 45. } else { 76. };
+        let count = self
+            .rows()
+            .len()
+            .saturating_sub(self.page * self.limit())
+            .min(self.limit());
+        let h = if self.options {
+            self.settings_height()
+        } else if self.active == "capture" {
+            192.
+        } else if self.audio() {
+            if self.active == "Audio" { 330. } else { 264. }
+        } else if self.active == "Pad" {
+            195.
+        } else if timer {
+            290.
+        } else {
+            if count == 0 {
+                153.
+            } else {
+                96. + line * count as f32 + if self.pages() > 1 { 36. } else { 0. }
+            }
+        };
+        c.font = UI.into();
+        let alpha = crate::config::alpha(&p["Transparency"]).max(182);
+        c.boxed(
+            [1., 1., w - 2., h - 2.],
+            p["Radius"].as_f64().unwrap_or(18.) as f32,
+            (alpha << 24) | 0x121e2e,
+            LINE,
+        );
+        grid::badge(c, &self.active, 16., 13., 27., ACC);
+        c.text(
+            [52., 10., 180., 32.],
+            grid::name(&self.active),
+            15.,
+            WHITE,
+            true,
+            -1,
+        );
+        let icon = |c: &mut Canvas, x: f32, cmd: &str, g: char| {
+            let b = [x, 11., 31., 31.];
+            if inside(b, c.mouse) {
+                c.fill(b, 10., 0x24ffffff);
+            }
+            c.icon([x + 7., 18., 17., 17.], g, MUTED);
+            c.hit(b, cmd);
+        };
+        icon(c, w - 45., "close", '\u{e711}');
+        let extra = matches!(
+            self.active.as_str(),
+            "timer" | "clipboard" | "brightness" | "Audio" | "Pad" | "volume" | "mic" | "capture"
+        );
+        if extra {
+            icon(
+                c,
+                w - 82.,
+                "options",
+                if self.options { '\u{e72b}' } else { '\u{e713}' },
+            );
+        }
+        if self.options {
+            self.settings_panel(c, state, w, h);
+            return (w, h);
+        }
+        if self.active == "capture" {
+            for (i, (key, label, g, shortcut)) in [
+                ("snip", "截图", '\u{e722}', "Win + Shift + S"),
+                ("record", "录屏", '\u{e714}', "Win + Shift + R"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let x = 16. + i as f32 * 175.;
+                let b = [x, 67., 166., 82.];
+                c.boxed(
+                    b,
+                    12.,
+                    if inside(b, c.mouse) {
+                        0x35368ccb
+                    } else {
+                        0x161788d6
+                    },
+                    0x30ffffff,
+                );
+                c.icon([x + 30., 84., 21., 21.], g, ACC);
+                c.text([x + 62., 77., 76., 34.], label, 16., WHITE, true, -1);
+                c.text([x, 111., 166., 26.], shortcut, 11., MUTED, false, 0);
+                c.hit(b, key);
+            }
+            c.text(
+                [16., 152., w - 32., 32.],
+                "使用 Windows 截图工具选择区域",
+                12.,
+                MUTED,
+                false,
+                0,
+            );
+            return (w, h);
+        }
+        if self.audio() || self.active == "Pad" {
+            self.device_panel(c, state, w, h);
+            return (w, h);
+        }
+        if timer {
+            self.draw_timer(c, w);
+            return (w, h);
+        }
+        let (data, busy) = if clip {
+            (&self.clips, self.clip_job)
+        } else {
+            (&self.lights, self.light_job)
+        };
+        if !busy {
+            icon(c, w - 119., "refresh", '\u{e72c}')
+        }
+        c.song_text(
+            [18., 58., w - 36., 24.],
+            if busy {
+                "正在同步…"
+            } else {
+                s(&data["note"])
+            },
+            12.,
+            MUTED,
+            false,
+        );
+        if count == 0 && !busy {
+            button(
+                c,
+                [16., 94., w - 32., 38.],
+                if clip {
+                    "clipSettings"
+                } else {
+                    "displaySettings"
+                },
+                if clip {
+                    "打开系统剪贴板设置"
+                } else {
+                    "打开系统显示设置"
+                },
+                false,
+            );
+        }
+        for j in 0..count {
+            let i = self.page * self.limit() + j;
+            let r = &self.rows()[i];
+            let y = 86. + line * j as f32;
+            let b = [15., y, w - 30., line - 6.];
+            c.fill(
+                b,
+                9.,
+                if inside(b, c.mouse) {
+                    0x2516a6fc
+                } else {
+                    0x0fffffff
+                },
+            );
+            if clip {
+                c.icon([26., y + 11., 15., 15.], '\u{e8c8}', ACC);
+                c.song_text(
+                    [51., y, w - 130., line - 5.],
+                    s(&r["name"]),
+                    13.,
+                    WHITE,
+                    false,
+                );
+                c.text([w - 76., y, 48., line - 5.], "复制", 12., ACC, true, 1);
+                if !busy {
+                    c.hit(b, format!("copy:{i}"))
+                }
+            } else {
+                c.icon(
+                    [27., y + 11., 16., 16.],
+                    if r["kind"] == "WMI" {
+                        '\u{e7f8}'
+                    } else {
+                        '\u{e7f4}'
+                    },
+                    ACC,
+                );
+                let current = r["level"].as_u64().unwrap_or_default().min(100) as u32;
+                let n = self
+                    .drag
+                    .filter(|(index, _)| *index == i)
+                    .map_or(current, |(_, n)| n);
+                c.song_text(
+                    [52., y + 4., w - 136., 28.],
+                    &format!("{}   ·   {}", s(&r["name"]), s(&r["kind"])),
+                    13.,
+                    WHITE,
+                    true,
+                );
+                c.text(
+                    [w - 85., y + 4., 56., 28.],
+                    &format!("{n}%"),
+                    13.,
+                    ACC,
+                    true,
+                    1,
+                );
+                c.fill([31., y + 43., w - 62., 5.], 2.5, 0x45ffffff);
+                let len = (w - 62.) * n as f32 / 100.;
+                c.fill([31., y + 43., len, 5.], 2.5, ACC);
+                c.fill([25. + len, y + 39.5, 12., 12.], 6., WHITE);
+                if !busy {
+                    c.hit([31., y + 31., w - 62., 29.], format!("level:{i}"))
+                }
+            }
+        }
+        if self.pages() > 1 {
+            button(c, [16., h - 39., 70., 28.], "prev", "上一页", false);
+            button(c, [w - 86., h - 39., 70., 28.], "next", "下一页", false);
+
+            c.text(
+                [91., h - 39., w - 182., 28.],
+                &format!("{} / {}", self.page + 1, self.pages()),
+                12.,
+                MUTED,
+                false,
+                0,
+            );
+        }
+        (w, h)
+    }
+    fn device_panel(&self, c: &mut Canvas, state: &V, w: f32, h: f32) {
+        let pad = self.active == "Pad";
+        let mut y = 65.;
+        if pad || self.active == "Audio" {
+            let key = if pad { "pad" } else { "audio" };
+            let v = &state[key];
+            c.image([18., y, 53., 45.], key, None, 1.);
+            c.song_text(
+                [84., y, w - 173., 23.],
+                super::device_name(&state["o"], v, pad),
+                15.,
+                WHITE,
+                true,
+            );
+            let info = ["status", "mode", "link"]
+                .iter()
+                .map(|k| s(&v[*k]))
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            c.song_text([84., y + 23., w - 112., 21.], &info, 12., MUTED, false);
+            let level = v["pct"]
+                .as_u64()
+                .map(|n| format!("{n}%"))
+                .unwrap_or_else(|| {
+                    v["level"]
+                        .as_u64()
+                        .and_then(|i| ["空", "低", "中", "满"].get(i as usize))
+                        .unwrap_or(&"—")
+                        .to_string()
+                });
+            c.text([w - 91., y, 72., 25.], &level, 18., ACC, true, 1);
+            y += 66.;
+        }
+        if self.audio() {
+            for (i, (title, key)) in [("系统默认输出", "out:mute"), ("系统默认麦克风", "in:mic")]
+                .iter()
+                .enumerate()
+            {
+                let v = &self.sound[i];
+                let muted = v["muted"] == true;
+                c.boxed([15., y, w - 30., 67.], 12., 0x11ffffff, 0x12ffffff);
+                c.icon(
+                    [27., y + 10., 14., 14.],
+                    if i == 0 { '\u{e767}' } else { '\u{e720}' },
+                    ACC,
+                );
+                c.text([49., y + 3., 130., 30.], title, 13., WHITE, true, -1);
+                if let Some(value) = v["level"].as_u64() {
+                    let n = self
+                        .drag
+                        .filter(|(k, _)| *k == i)
+                        .map_or(value as u32, |(_, pct)| pct);
+                    c.text(
+                        [w - 177., y + 3., 63., 30.],
+                        &format!("{n}%"),
+                        13.,
+                        ACC,
+                        true,
+                        1,
+                    );
+                    button(
+                        c,
+                        [w - 101., y + 5., 76., 25.],
+                        key,
+                        if muted { "取消静音" } else { "静音" },
+                        muted,
+                    );
+                    let len = (w - 62.) * n as f32 / 100.;
+                    c.fill([31., y + 45., w - 62., 5.], 2.5, LINE);
+                    c.fill(
+                        [31., y + 45., len, 5.],
+                        2.5,
+                        if muted { MUTED } else { ACC },
+                    );
+                    c.fill([25. + len, y + 41.5, 12., 12.], 6., WHITE);
+                    c.hit([31., y + 33., w - 62., 30.], format!("level:{i}"));
+                } else {
+                    c.text(
+                        [28., y + 31., 220., 27.],
+                        if self.sound.is_null() {
+                            "读取中…"
+                        } else {
+                            "设备不可用"
+                        },
+                        12.,
+                        MUTED,
+                        false,
+                        -1,
+                    );
+                }
+                y += 74.;
+            }
+        }
+        button(c, [18., h - 43., 164., 30.], "bluetooth", "蓝牙设备", false);
+        button(
+            c,
+            [w - 182., h - 43., 164., 30.],
+            "sound",
+            "系统声音",
+            false,
+        );
+    }
+    fn draw_timer(&self, c: &mut Canvas, w: f32) {
+        let t = &self.timer;
+        let running = t.start.is_some();
+        for (i, (key, title)) in [("count", "倒计时"), ("watch", "秒表")]
+            .into_iter()
+            .enumerate()
+        {
+            let b = [18. + i as f32 * 172., 65., 166., 30.];
+            if !running {
+                button(c, b, key, title, t.watch == (i == 1))
+            } else {
+                c.text(
+                    b,
+                    title,
+                    13.,
+                    if t.watch == (i == 1) { ACC } else { MUTED },
+                    true,
+                    0,
+                )
+            }
+        }
+        c.text([0., 102., w, 58.], &t.label(), 36., WHITE, true, 0);
+        c.text([0., 156., w, 21.], t.status(), 12., ACC, false, 0);
+        if !t.watch && !running {
+            for (j, (n, label)) in [
+                (-3600, "−时"),
+                (-60, "−分"),
+                (-1, "−秒"),
+                (1, "+秒"),
+                (60, "+分"),
+                (3600, "+时"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                button(
+                    c,
+                    [18. + j as f32 * 57., 186., 53., 29.],
+                    &format!("delta:{n}"),
+                    label,
+                    false,
+                )
+            }
+        } else if !t.watch {
+            let f = (t.elapsed(Instant::now()).as_secs_f32() / t.duration as f32).min(1.);
+            c.fill([20., 198., w - 40., 5.], 2.5, LINE);
+            c.fill([20., 198., (w - 40.) * f, 5.], 2.5, ACC);
+        }
+        button(
+            c,
+            [18., 233., 218., 36.],
+            "toggle",
+            if running {
+                "暂停"
+            } else if t.done() {
+                "重新开始"
+            } else if !t.elapsed.is_zero() {
+                "继续"
+            } else {
+                "开始"
+            },
+            true,
+        );
+        button(c, [244., 233., 111., 36.], "reset", "重置", false);
+    }
+}
+pub fn draw(c: &mut Canvas, v: View) {
+    let View {
+        id,
+        data,
+        w,
+        h,
+        fg,
+        accent,
+        ..
+    } = v;
+    let sample = &data["samples"][id];
+    grid::badge(c, id, 0., 0., 22., accent);
+    c.song_text([29., 0., w - 56., 22.], grid::name(id), 13., accent, true);
+    c.icon([w - 20., 4., 16., 15.], '\u{e76c}', accent);
+    if id == "capture" {
+        c.hit([0., 0., w, 24.], "expand:capture");
+        for (i, (key, title, g)) in [("snip", "截图", '\u{e722}'), ("record", "录屏", '\u{e714}')]
+            .into_iter()
+            .enumerate()
+        {
+            let width = (w - 7.) * 0.5;
+            let x = i as f32 * (width + 7.);
+            c.boxed(
+                [x, 29., width, 34.],
+                10.,
+                (accent & 0xffffff) | 0x22000000,
+                (accent & 0xffffff) | 0x45000000,
+            );
+            c.icon([x + width * 0.5 - 26., 39., 15., 15.], g, accent);
+            c.text(
+                [x + width * 0.5 - 3., 29., 42., 34.],
+                title,
+                13.,
+                fg,
+                true,
+                -1,
+            );
+            c.hit([x, 29., width, 34.], key);
+        }
+        return;
+    }
+    let (title, sub) = if id == "clipboard" {
+        ("查看历史", "点击选择并复制")
+    } else {
+        (s(&sample["text"]), s(&sample["sub"]))
+    };
+    c.song_text(
+        [1., 23., w - 1., 25.],
+        if title.is_empty() {
+            "点击展开"
+        } else {
+            title
+        },
+        16.,
+        fg,
+        true,
+    );
+    c.song_text(
+        [1., 48., w - 1., 19.],
+        sub,
+        11.5,
+        (fg & 0xffffff) | 0xcc000000,
+        false,
+    );
+    c.hit([0., 0., w, h], format!("expand:{id}"));
+}
+#[test]
+fn timer_pause_resume_and_reset() {
+    let mut t = Timer::default();
+    let start = Instant::now();
+    t.action("toggle", start);
+    t.action("toggle", start + Duration::from_secs(10));
+    assert_eq!(t.elapsed.as_secs(), 10);
+    t.action("toggle", start + Duration::from_secs(100));
+    assert_eq!(t.elapsed(start + Duration::from_secs(101)).as_secs(), 11);
+    t.action("reset", start);
+    t.action("delta:-3600", start);
+    assert_eq!(t.duration, 1);
+    t.action("watch", start);
+    assert!(t.watch && t.elapsed.is_zero());
+}
+#[test]
+fn closing_panel_discards_history_and_late_replies() {
+    let mut tools = Tools {
+        active: "clipboard".into(),
+        ..Default::default()
+    };
+    tools.receive(true, 0, json!({"rows":[{"name":"demo","id":"test"}]}));
+    assert_eq!(tools.rows().len(), 1);
+    tools.close();
+    tools.active = "clipboard".into();
+    tools.receive(true, 0, json!({"rows":[{"name":"old"}]}));
+    assert!(tools.rows().is_empty());
+}
+#[test]
+fn independent_slider_preview() {
+    let mut tools = Tools {
+        active: "brightness".into(),
+        ..Default::default()
+    };
+    tools.slide("level:1", 0.53);
+    assert_eq!(tools.drag, Some((1, 53)));
+    tools.slide("level:0", 1.2);
+    assert_eq!(tools.drag, Some((0, 100)));
+    tools.close();
+    assert!(tools.drag.is_none());
+}
+
+#[test]
+fn shared_audio_during_drag_and_external_changes() {
+    let mut t = Tools::default();
+    t.active = "Audio".into();
+    let mut p = crate::config::defaults();
+    p["Grid"]["sets"][0] = json!(["Audio", "mic", "volume"]);
+    let mut s = json!({});
+    assert!(t.audio_reply(0, json!([{"text":"41%"},{"text":"18%"}])));
+    t.samples(&p, &mut s);
+    assert_eq!(s["volume"]["text"], "41%");
+    t.slide("level:0", 0.68);
+    t.samples(&p, &mut s);
+    assert_eq!(s["volume"]["text"], "68%");
+    assert_eq!(s["mic"]["text"], "18%");
+    t.close();
+    assert!(!t.audio_reply(0, json!([])));
+}

@@ -11,6 +11,7 @@ impl App {
                 chrono::Local::now().date_naive(),
             );
         }
+        self.tools.samples(&self.p, &mut samples);
         samples
     }
     pub(crate) fn components_animated(&self) -> bool {

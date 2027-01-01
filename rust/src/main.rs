@@ -3,7 +3,10 @@
 mod atlas;
 mod battery_cache;
 mod battery_service;
+mod brightness;
 mod calendar;
+mod capture;
+mod clip_history;
 mod components;
 mod config;
 mod desktop;
@@ -52,6 +55,8 @@ use windows::Win32::UI::{
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 #[derive(Debug)]
 enum Msg {
+    AudioPanel(u64, V),
+    Tool(bool, u64, V),
     Key(usize),
     MediaChanged,
     Samples(u64, V),
@@ -68,7 +73,8 @@ const ALERT: usize = 2;
 const CAL: usize = 3;
 const MENU: usize = 4;
 const BOARD: usize = 5;
-const PANEL_COUNT: usize = BOARD + 1;
+const DETAIL: usize = BOARD + 1;
+const PANEL_COUNT: usize = DETAIL + 1;
 
 struct Panel {
     board: grid::BoardMotion,
@@ -95,6 +101,7 @@ impl Panel {
                     "月历",
                     "快捷菜单",
                     "DeskGlimpse · 桌面整理",
+                    "DeskGlimpse · 组件详情",
                 ][i],
             )
             .with_decorations(false)
@@ -114,7 +121,11 @@ impl Panel {
         if settings {
             b = b.with_min_inner_size(LogicalSize::new(440., 348.))
         }
-        let window = b.build(target).expect("Window");
+        use tao::platform::windows::IconExtWindows;
+        let window = b
+            .with_window_icon(tao::window::Icon::from_resource(1, None).ok())
+            .build(target)
+            .expect("Window");
         if settings {
             let d = window.scale_factor();
             let width = (792. * d).min((a.right - a.left - 24) as f64);
@@ -169,6 +180,7 @@ impl Panel {
         frame: usize,
         parent: Option<&Window>,
         monitor: &desktop::Screen,
+        tools: &components::tools::Tools,
     ) -> windows::core::Result<(f64, f64)> {
         let win = &self.window;
         let c = &mut self.c;
@@ -176,7 +188,7 @@ impl Panel {
         let dpi = win.scale_factor();
         let aw = (area.right - area.left) as f32 / dpi as f32 - 14.;
         let ah = (area.bottom - area.top) as f32 / dpi as f32 - 12.;
-        if !self.shown && matches!(i, ALERT | CAL) {
+        if !self.shown && matches!(i, ALERT | CAL | DETAIL) {
             desktop::position(
                 win,
                 396f32.min(aw) as _,
@@ -187,7 +199,7 @@ impl Panel {
             )
         }
         let f = &mut self.form;
-        let t = if !matches!(i, SETTINGS | BOARD) && data["o"]["Motion"] == true {
+        let t = if i == DESK && data["o"]["Motion"] == true {
             (self.opened.elapsed().as_secs_f32()
                 * data["o"]["Speed"].as_f64().unwrap_or(100.) as f32
                 / 18.)
@@ -225,6 +237,7 @@ impl Panel {
                     c.shadow = 0;
                 }
                 SETTINGS => f.draw(c, data, frame),
+                DETAIL => size = tools.panel(c, data),
                 MENU => ui::menu(c),
                 BOARD => {
                     grid::overview(c, &f.draft, &mut self.board);
@@ -316,6 +329,7 @@ struct Drag {
     moved: bool,
 }
 struct App {
+    tools: components::tools::Tools,
     samples: sources::Hub,
     screens: Vec<desktop::Screen>,
     drag: Option<Drag>,
@@ -415,6 +429,7 @@ impl App {
             frame,
             parent,
             desktop::screen(&self.screens, &self.p),
+            &self.tools,
         ) {
             Ok(size) if i == DESK => {
                 if size != self.size && self.p["Tone"] == "自动" {
@@ -435,6 +450,9 @@ impl App {
         &self.views[0].as_ref().unwrap().window
     }
     fn close(&mut self, i: usize) {
+        if i == DETAIL {
+            self.tools.close()
+        }
         if i == SETTINGS {
             self.views[BOARD] = None;
             if self.views[CAL]
@@ -461,6 +479,10 @@ impl App {
         coords(&self.saved) != coords(&self.p)
     }
     fn update(&mut self) {
+        self.tools.sync(&self.saved, &self.proxy);
+        if self.views[DETAIL].is_some() && !grid::has(&self.p, &self.tools.active) {
+            self.close(DETAIL)
+        }
         self.update_components();
         let t = now();
         // Wait for the minute product before committing a less precise hourly notice.
@@ -549,6 +571,7 @@ impl App {
             v.c.trim(true)
         }
         self.render(SETTINGS);
+        self.render(DETAIL);
         if let Some(v) = self.views[CAL].as_mut() {
             if position_changed {
                 v.shown = false
@@ -719,6 +742,45 @@ impl App {
             }
         }
     }
+    fn quick_setting(&mut self, cmd: &str) {
+        let mut next = self.p.clone();
+        if !self.tools.setting(&mut next, cmd) {
+            return;
+        }
+        self.tools.error = false;
+        if let Some(panel) = self.views[SETTINGS].as_mut() {
+            let draft = &mut panel.form.draft;
+            if let Some(k) = cmd.strip_prefix("switch:") {
+                draft[k] = next[k].clone()
+            } else {
+                draft["Grid"] = next["Grid"].clone()
+            }
+        } else {
+            if config::save(&next).is_err() {
+                self.tools.error = true;
+                return;
+            }
+            self.saved = next.clone();
+        }
+        self.p = next;
+        if self.tools.active == "Weather" && cmd.starts_with("switch:") {
+            self.generation += 1;
+            self.busy.clear();
+            self.due.clear();
+            self.refresh(false);
+        }
+    }
+    fn sync_sound(&mut self) {
+        if self.tools.audio() || self.tools.active == "brightness" {
+            let v = self.component_samples();
+            if v != self.state["samples"] {
+                self.state["samples"] = v;
+                if self.visible {
+                    self.render(DESK)
+                }
+            }
+        }
+    }
     fn action(&mut self, i: usize, cmd: &str, target: &EventLoopWindowTarget<Msg>) -> bool {
         let Some(view) = self.views[i].as_mut() else {
             return false;
@@ -843,7 +905,50 @@ impl App {
                     self.update();
                 }
             }
-            "close" if matches!(i, ALERT | CAL) => self.close(i),
+            "close" if matches!(i, ALERT | CAL | DETAIL) => self.close(i),
+            _ if i == DESK && cmd.starts_with("expand:") => {
+                let id = &cmd[7..];
+                if self.tools.active == id {
+                    self.close(DETAIL)
+                } else if grid::has(&self.p, id) {
+                    self.close(DETAIL);
+                    self.tools.open(id, &self.proxy);
+                    self.panel(DETAIL, target);
+                }
+            }
+            "snip" | "record" if matches!(i, DESK | DETAIL) && grid::has(&self.p, "capture") => {
+                self.close(DETAIL);
+                capture::start(cmd == "record");
+            }
+            "options" if i == DETAIL => {
+                self.tools.options = !self.tools.options;
+            }
+            "clipSettings" if i == DETAIL => {
+                sources::open_settings(windows::core::w!("ms-settings:clipboard"))
+            }
+            "displaySettings" if i == DETAIL => {
+                sources::open_settings(windows::core::w!("ms-settings:display"))
+            }
+            "more" if i == DETAIL => {
+                let id = self.tools.active.clone();
+                self.close(DETAIL);
+                self.panel(SETTINGS, target);
+                if let Some(panel) = self.views[SETTINGS].as_mut() {
+                    let form = &mut panel.form;
+                    form.commit();
+                    form.tile = id.clone();
+                    form.tab = 4;
+                    form.pos = 0.;
+                    form.locate_tile = true;
+                    if components::get(&id).is_some_and(|c| c.details().is_some()) {
+                        form.action(&format!("details:{id}"));
+                    }
+                }
+            }
+            _ if i == DETAIL && (cmd.starts_with("switch:") || cmd.starts_with("grid:")) => {
+                self.quick_setting(cmd)
+            }
+            _ if i == DETAIL => self.tools.action(cmd, &self.proxy),
             _ if i == DESK && cmd.starts_with("day:") => {
                 self.close(ALERT);
                 self.panel(CAL, target);
@@ -990,6 +1095,10 @@ impl App {
                 self.update();
                 return false;
             }
+            WindowEvent::Focused(false) if i == DETAIL => {
+                self.close(DETAIL);
+                return false;
+            }
             WindowEvent::Focused(false) if i == MENU => {
                 self.close(MENU);
                 return false;
@@ -1028,7 +1137,10 @@ impl App {
                     c.transitioning = true;
                     return false;
                 }
-                if v.pressed.starts_with("grid:opacity:") {
+                if let Some(prefix) = ["grid:opacity:", "grid:bgOpacity:"]
+                    .into_iter()
+                    .find(|prefix| v.pressed.starts_with(*prefix))
+                {
                     if !desktop::held() {
                         v.pressed.clear();
                         return false;
@@ -1036,7 +1148,7 @@ impl App {
                     if let Some(hit) = c
                         .hits
                         .iter()
-                        .filter(|hit| hit.cmd.starts_with("grid:opacity:"))
+                        .filter(|hit| hit.cmd.starts_with(prefix))
                         .min_by(|a, b| {
                             let distance = |h: &Hit| (h.b[0] + h.b[2] / 2. - c.mouse.0).abs();
                             distance(a).total_cmp(&distance(b))
@@ -1058,6 +1170,15 @@ impl App {
                         self.render(i)
                     }
                     return false;
+                } else if i == DETAIL && v.pressed.starts_with("level:") {
+                    if !desktop::held() {
+                        self.tools.drag = None;
+                        v.pressed.clear();
+                    } else if let Some(hit) = c.hits.iter().find(|h| h.cmd == v.pressed) {
+                        self.tools
+                            .slide(&v.pressed, (c.mouse.0 - hit.b[0]) / hit.b[2]);
+                        self.sync_sound();
+                    }
                 } else if v.pressed == "component:Media:seek" {
                     if let Some(hit) = c.hits.iter().find(|hit| hit.cmd == "component:Media:seek") {
                         c.scrub = Some(((c.mouse.0 - hit.b[0]) / hit.b[2]).clamp(0., 1.));
@@ -1188,6 +1309,15 @@ impl App {
                         self.render(i);
                         return false;
                     }
+                    if i == DETAIL
+                        && name.starts_with("level:")
+                        && let Some(h) = &hit
+                    {
+                        self.tools.slide(name, (c.mouse.0 - h.b[0]) / h.b[2]);
+                        self.sync_sound();
+                        self.render(i);
+                        return false;
+                    }
                     if name == "component:Media:seek"
                         && let Some(b) = hit.as_ref().map(|h| h.b)
                     {
@@ -1245,6 +1375,12 @@ impl App {
                             })
                         }
                     }
+                } else if i == DETAIL && v.pressed.starts_with("level:") {
+                    v.pressed.clear();
+                    self.tools.release(&self.proxy);
+                    self.sync_sound();
+                    self.render(i);
+                    return false;
                 } else if i == BOARD && v.pressed.starts_with("arrange:") {
                     v.pressed.clear();
                     v.board.track(&mut f.draft["o"], c);
@@ -1345,6 +1481,7 @@ fn main() {
         Weather::default()
     };
     let mut app = App {
+        tools: Default::default(),
         samples: Default::default(),
         screens: desktop::screens(),
         drag: None,
@@ -1413,9 +1550,23 @@ fn main() {
                 let time = Instant::now();
                 if time >= maintenance {
                     maintenance = time + Duration::from_secs(1);
+
+                    if app.tools.tick(time) {
+                        app.state["samples"] = app.component_samples();
+                        if app.visible {
+                            app.render(DESK)
+                        }
+                        if app.tools.active == "timer" {
+                            app.render(DETAIL)
+                        }
+                    }
                     let topology = desktop::screens();
                     let changed = app.screens != topology;
                     if changed {
+                        if app.tools.active == "brightness" {
+                            app.close(DETAIL);
+                        }
+                        app.tools.invalidate_screens();
                         app.screens = topology;
                         if let Some(board) = app.views[BOARD].as_ref() {
                             let a = desktop::screen(&app.screens, &app.p).work;
@@ -1572,6 +1723,17 @@ fn main() {
             }
             Event::UserEvent(msg) => {
                 match msg {
+                    Msg::AudioPanel(serial, v) => {
+                        if !app.tools.audio_reply(serial, v) {
+                            return;
+                        }
+                        app.sync_sound();
+                        app.render(DETAIL);
+                        return;
+                    }
+                    Msg::Tool(clip, serial, v) => {
+                        app.tools.receive(clip, serial, v);
+                    }
                     Msg::Samples(g, data) => {
                         if g != app.samples.generation {
                             return;
@@ -1590,6 +1752,10 @@ fn main() {
                         return;
                     }
                     Msg::Key(k) => {
+                        if k == 27 && app.views[DETAIL].is_some() {
+                            app.close(DETAIL);
+                            return;
+                        }
                         if app.views[BOARD].is_some() {
                             if matches!(k, 27 | 13) {
                                 app.finish_board(k == 13);

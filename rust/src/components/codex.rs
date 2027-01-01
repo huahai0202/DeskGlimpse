@@ -207,6 +207,7 @@ pub(super) fn draw(
     }: super::View,
 ) {
     let v = &data["samples"][id];
+    c.hit([0., 0., w - 74., 22.], "expand:codex");
     crate::grid::badge(c, id, 0., 0., 22., accent);
     let a = rows(v);
     let ix = selected(v);
@@ -229,7 +230,7 @@ pub(super) fn draw(
             label,
             12.,
             if primary {
-                if data["dark"] == true { WHITE } else { INK }
+                if fg == INK { WHITE } else { INK }
             } else {
                 accent
             },
@@ -283,7 +284,13 @@ pub(super) fn draw(
         "预览"
     };
     c.song_text([0., 24., w - 48., 20.], s(&row["label"]), 12., fg, true);
-    c.text([w - 48., 24., 48., 20.], status, 11., accent, true, 1);
+    let tag = [w - 46., 24., 46., 20.];
+    c.fill(
+        tag,
+        10.,
+        (accent & 0xffffff) | if current { 0x36000000 } else { 0x18000000 },
+    );
+    c.text(tag, status, 11., accent, true, 0);
     let half = (w - 16.) / 2.;
     for (x, label, k) in [(0., "5 小时", "hour"), (half + 16., "每周", "week")] {
         let pct = row[k].as_i64();
@@ -296,9 +303,13 @@ pub(super) fn draw(
             true,
             1,
         );
-        c.fill([x, 68., half, 4.], 2., 0x5590a6ba);
+        c.fill([x, 68., half, 4.], 2., (fg & 0xffffff) | 0x37000000);
         if let Some(p) = pct {
-            c.fill([x, 68., half * p as f32 / 100., 4.], 2., accent);
+            c.fill(
+                [x, 68., half * p.clamp(0, 100) as f32 / 100., 4.],
+                2.,
+                accent,
+            );
         }
     }
     let message = if busy {

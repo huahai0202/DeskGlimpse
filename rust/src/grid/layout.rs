@@ -7,6 +7,7 @@ pub(super) struct Tile<'a> {
     pub(super) h: f32,
     pub(super) z: f32,
     row: usize,
+    inset: f32,
 }
 #[derive(Default)]
 pub(super) struct Page<'a> {
@@ -38,10 +39,19 @@ pub(super) fn layout(d: &V) -> (f32, Vec<Page<'_>>) {
         let id = component.id;
         let wide = single || style(p, id, "span") == 1;
         let cell = if wide { width } else { 220. };
-        let Some((w, h, z)) = component.measure(d, cell, [0.84, 1., 1.19][style(p, id, "size")])
+        let pad = if style(p, id, "bgOpacity") > 0 {
+            8.
+        } else {
+            0.
+        };
+        let Some((content_w, content_h, z)) =
+            component.measure(d, cell - 2. * pad, [0.84, 1., 1.19][style(p, id, "size")])
         else {
             continue;
         };
+        let inset = pad / z;
+        let w = if pad > 0. { cell / z } else { content_w };
+        let h = content_h + inset * 1.5;
         let x = (cell - w * z) / 2.;
         tiles.push((
             wide,
@@ -50,6 +60,7 @@ pub(super) fn layout(d: &V) -> (f32, Vec<Page<'_>>) {
                 x,
                 y: 0.,
                 row: 0,
+                inset,
                 w,
                 h,
                 z,
@@ -184,18 +195,33 @@ fn draw_tile(c: &mut Canvas, d: &V, frame: usize, preview: bool, tile: &Tile<'_>
         id, x, y, w, h, z, ..
     } = tile;
     let p = &d["o"];
-    let dark = d["dark"] == true;
+    let bg = background(p, id);
+    let dark = d["dark"] == true && (bg >> 24) < 128;
     let fg = if dark { INK } else { WHITE };
     let tr = c.tr;
     c.tr = [tr[0] + x * tr[2], tr[1] + y * tr[2], tr[2] * z];
     c.font = s(&p["Font"]).into();
     c.shadow = if dark { 0xaaffffff } else { 0x88020913 };
     let color = COLORS[style(p, id, "color")];
-    c.style(color, 1. - style(p, id, "opacity") as f32 * 0.15);
-    if !preview {
+    let component = components::get(id).expect("registered tile");
+    if tile.inset > 0. {
+        c.swatch(
+            [0.5, 0.5, w - 1., h - 1.],
+            13.,
+            bg,
+            ((bg >> 24) / 6 << 24) | 0xffffff,
+        );
+    } else if !preview {
         c.fill([0., 0., w, h], 0., 0x03000000)
     }
-    let component = components::get(id).expect("registered tile");
+    let inner = if component.fixed_width {
+        component.natural
+    } else {
+        w - 2. * tile.inset
+    };
+    c.tr[0] += (w - inner) * 0.5 * c.tr[2];
+    c.tr[1] += tile.inset * 0.75 * c.tr[2];
+    c.style(color, 1. - style(p, id, "opacity") as f32 * 0.15);
     let accent = if color != 0 {
         color
     } else if dark {
@@ -208,8 +234,8 @@ fn draw_tile(c: &mut Canvas, d: &V, frame: usize, preview: bool, tile: &Tile<'_>
         components::View {
             data: d,
             id: component.id,
-            w,
-            h,
+            w: inner,
+            h: h - 1.5 * tile.inset,
             frame,
             preview,
             fg,

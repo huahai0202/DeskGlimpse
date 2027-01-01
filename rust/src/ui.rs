@@ -2,7 +2,6 @@ use crate::{V, paint::*};
 
 pub fn menu(c: &mut Canvas) {
     c.boxed([0.5, 0.5, c.w - 1., c.h - 1.], 14., 0x40071324, 0x65ffffff);
-    c.fill([15., c.h * 0.5 - 0.5, c.w - 30., 1.], 0., LINE);
     c.shadow = 0xe0000000;
     for (y, cmd, label, glyph, tint, hover) in [
         (5., "settings", "设置", '\u{e713}', 0xffa1dfff, 0x64417faa),
@@ -360,11 +359,6 @@ pub fn alert(c: &mut Canvas, d: &V, pos: f32) -> f32 {
         &format!("{} · 气象预警", s(&d["o"]["City"])),
         false,
         dark,
-    );
-    c.fill(
-        [20., 52., w - 40., 1.],
-        0.,
-        if dark { 0x51000000 } else { LINE },
     );
     c.clip([0., 54., w, h - 66.]);
     let mut y = 66. - pos;

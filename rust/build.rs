@@ -76,6 +76,50 @@ fn atlas(path: &Path) -> Vec<u8> {
 fn main() {
     println!("cargo:rerun-if-changed=assets");
     let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let icon = env::current_dir().unwrap().join("assets/DeskGlimpse.ico");
+    let rc = dir.join("desk.rc");
+    let res = dir.join("desk.res");
+    let version = env!("CARGO_PKG_VERSION");
+    let numbers = version.replace('.', ",");
+    let path = icon.display().to_string().replace('\\', "/");
+    fs::write(
+        &rc,
+        format!(
+            r#"1 ICON "{path}"
+1 VERSIONINFO
+FILEVERSION {numbers},0
+PRODUCTVERSION {numbers},0
+FILETYPE 1
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "FileDescription", "DeskGlimpse"
+   VALUE "ProductName", "DeskGlimpse"
+   VALUE "FileVersion", "{version}"
+   VALUE "ProductVersion", "{version}"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END"#
+        ),
+    )
+    .unwrap();
+    println!("cargo:rerun-if-env-changed=RC");
+    assert!(
+        std::process::Command::new(env::var_os("RC").unwrap_or_else(|| "rc.exe".into()))
+            .args(["/nologo", "/c65001", "/fo"])
+            .arg(&res)
+            .arg(rc)
+            .status()
+            .expect("Windows SDK rc.exe")
+            .success()
+    );
+    println!("cargo:rustc-link-arg-bin=DeskGlimpse={}", res.display());
     let mut code = String::from("fn asset(path:&str)->Option<&'static [u8]>{match path{");
     let files: BTreeSet<_> = fs::read_dir("assets")
         .unwrap()

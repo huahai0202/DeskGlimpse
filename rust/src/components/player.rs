@@ -92,7 +92,7 @@ pub(super) fn draw(
     }: super::View,
 ) {
     let o = &data["o"];
-    let dark = data["dark"] == true;
+    let dark = col == INK;
     let smooth = o["Motion"] == true && !preview;
     let media_h = media_height(data);
     if media_h == 0. {
@@ -117,6 +117,9 @@ pub(super) fn draw(
         let accent = if dark { 0xff005a80 } else { 0xff8ee1ff };
         let center = h + PLAYER_CENTER;
         let art = [1., h + 10., COVER_SIZE, COVER_SIZE];
+        if !preview {
+            c.hit(art, "expand:Media");
+        }
         let text_x = if c.draw_cover(art) {
             c.boxed(art, 8., 0, 0x38ffffff);
             11. + COVER_SIZE

@@ -14,6 +14,7 @@ pub(super) fn draw(
     }: super::View,
 ) {
     let key = if id == "Pad" { "pad" } else { "audio" };
+    c.hit([0.,0.,216.,68.],format!("expand:{id}"));
     battery(c, &data[key], key, [0., 4.], col, frame, &data["o"]);
 }
 pub fn device_name<'a>(o: &'a V, v: &'a V, pad: bool) -> &'a str {

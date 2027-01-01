@@ -81,6 +81,159 @@ fn draw_fields(c: &mut Canvas, p: &V, id: &str, x: f32, y: f32, w: f32) {
     }
 }
 
+fn style_controls(
+    c: &mut Canvas,
+    p: &V,
+    sel: &str,
+    row: usize,
+    [field, cy, fw]: [f32; 3],
+    slider: [f32; 3],
+) {
+    let (key, palette) = if row == 0 {
+        ("color", COLORS)
+    } else {
+        ("bgColor", BACKGROUNDS)
+    };
+    let step = fw / palette.len() as f32;
+    let index = style(p, sel, key);
+    for (j, color) in palette.into_iter().enumerate() {
+        let x = field + step * j as f32;
+        let cx = x + step / 2.;
+        let b = [x, cy - 16., step, 32.];
+        let active = index == j && (row == 0 || style(p, sel, "bgOpacity") > 0);
+        if active || inside(b, c.mouse) {
+            c.swatch(
+                [cx - 12., cy - 12., 24., 24.],
+                12.,
+                0,
+                if active { WHITE } else { 0x70ffffff },
+            );
+        }
+        c.swatch(
+            [cx - 9., cy - 9., 18., 18.],
+            9.,
+            if color == 0 { 0x44ffffff } else { color },
+            0x50ffffff,
+        );
+        if color == 0 {
+            glyph(c, cx, cy, '\u{e790}', 12., WHITE)
+        } else if active {
+            glyph(
+                c,
+                cx,
+                cy,
+                '\u{e73e}',
+                11.,
+                if row == 0 { INK } else { WHITE },
+            )
+        }
+        c.hit(b, format!("grid:{key}:{sel}:{j}"));
+    }
+    let (key, max, unit) = if row == 0 {
+        ("opacity", 4, 15)
+    } else {
+        ("bgOpacity", 10, 10)
+    };
+    let val = style(p, sel, key);
+    let pos = if row == 0 { max - val } else { val };
+    let pct = if row == 0 {
+        100 - val * unit
+    } else {
+        val * unit
+    };
+    let [field, cy, fw] = slider;
+    let edge = field + fw;
+    let len = fw - 54.;
+    let dx = len / max as f32;
+    c.fill([field + 5., cy - 2., len, 4.], 2., 0x40ffffff);
+    c.fill([field + 5., cy - 2., dx * pos as f32, 4.], 2., ACC);
+    for i in 0..=max {
+        let cx = field + 5. + dx * i as f32;
+        let b = [cx - dx / 2., cy - 14., dx, 28.];
+        let r = if pos == i {
+            5.5
+        } else if inside(b, c.mouse) {
+            4.
+        } else {
+            1.7
+        };
+        c.fill(
+            [cx - r, cy - r, r * 2., r * 2.],
+            r,
+            if pos == i { WHITE } else { 0xaac7e1fc },
+        );
+        let target = if row == 0 { max - i } else { i };
+        c.hit(b, format!("grid:{key}:{sel}:{target}"));
+    }
+    c.text(
+        [edge - 47., cy - 15., 47., 30.],
+        &format!("{pct}%"),
+        12.,
+        WHITE,
+        true,
+        1,
+    );
+}
+pub fn global_background(c: &mut Canvas, p: &V, x: f32, y: f32, w: f32) -> f32 {
+    let wide = w >= 630.;
+    let height = if wide { 62. } else { 110. };
+    c.boxed([x, y, w, height], 15., 0x39101b2b, LINE);
+    let middle = y + height * 0.5;
+    let title_y = if wide { middle } else { y + 25. };
+    c.text(
+        [x + 16., title_y - 16., 100., 32.],
+        "全局背景",
+        14.,
+        WHITE,
+        true,
+        -1,
+    );
+    let (palette, slider) = if wide {
+        let sw = (w * 0.29).min(216.);
+        let left = x + 101. + sw;
+        c.text(
+            [left + 10., middle - 15., 56., 30.],
+            "不透明度",
+            12.,
+            MUTED,
+            false,
+            -1,
+        );
+        (
+            [x + 96., middle, sw],
+            [left + 74., middle, x + w - left - 208.],
+        )
+    } else {
+        let sw = (w - 126.).min(218.);
+        c.text(
+            [x + 16., y + 48., 65., 23.],
+            "不透明度",
+            12.,
+            MUTED,
+            false,
+            -1,
+        );
+        ([x + 96., title_y, sw], [x + 20., y + 86., w - 159.])
+    };
+    style_controls(c, p, GLOBAL, 1, palette, slider);
+    let overrides = p["Grid"]["style"][index(p)].as_object().is_some_and(|m| {
+        m.values()
+            .any(|item| item.get("bgColor").is_some() || item.get("bgOpacity").is_some())
+    });
+    let cy = if wide { middle } else { y + 81. };
+    button(
+        c,
+        [x + w - 121., cy - 16., 106., 32.],
+        "grid:applyBackground",
+        if overrides {
+            "应用到全部"
+        } else {
+            "全部已同步"
+        },
+        overrides,
+    );
+    height
+}
 fn inspector(c: &mut Canvas, p: &V, sel: &str, x: f32, y: f32, w: f32) -> f32 {
     let &Component {
         name: title,
@@ -106,10 +259,11 @@ fn inspector(c: &mut Canvas, p: &V, sel: &str, x: f32, y: f32, w: f32) -> f32 {
     } else {
         248.
     };
+    let base = base + 40.;
     let height = base + if quick.is_empty() { 0. } else { 42. };
     let edge = x + w - 15.;
     let start = x + 15.;
-    let field = start + 62.;
+    let field = start + 76.;
     let fw = edge - field;
     c.boxed([x, y, w, height + 43.], 15., 0x65101b2b, 0x28ffffff);
     let col = style(p, sel, "color");
@@ -154,11 +308,21 @@ fn inspector(c: &mut Canvas, p: &V, sel: &str, x: f32, y: f32, w: f32) -> f32 {
         );
     }
     c.fill([start, y + 57., w - 30., 1.], 0., LINE);
-    for (i, label) in ["占宽", "大小", "颜色", "不透明度"].iter().enumerate() {
+    for (i, label) in [
+        "占宽",
+        "大小",
+        "内容色",
+        "内容不透明度",
+        "背景色",
+        "背景不透明度",
+    ]
+    .iter()
+    .enumerate()
+    {
         c.text(
-            [start, y + 69. + i as f32 * 44., 62., 34.],
+            [start, y + 69. + i as f32 * 36., 76., 34.],
             label,
-            12.,
+            11.5,
             MUTED,
             false,
             -1,
@@ -173,83 +337,33 @@ fn inspector(c: &mut Canvas, p: &V, sel: &str, x: f32, y: f32, w: f32) -> f32 {
     );
     options(
         c,
-        [field, y + 113., fw, 34.],
+        [field, y + 105., fw, 34.],
         &["小", "中", "大"],
         style(p, sel, "size"),
         &format!("grid:size:{sel}"),
     );
-    let step = fw / COLORS.len() as f32;
-    for (j, &v) in COLORS.iter().enumerate() {
-        let a = field + step * j as f32;
-        let cx = a + step / 2.;
-        let b = [a, y + 157., step, 34.];
-        if j == col || inside(b, c.mouse) {
-            c.boxed(
-                [cx - 12., y + 162., 24., 24.],
-                12.,
-                0,
-                if j == col { WHITE } else { 0x70ffffff },
-            )
-        }
-        let color = if j == 0 { ACC } else { v };
-        c.fill(
-            [cx - 9., y + 165., 18., 18.],
-            9.,
-            if j == 0 { 0x44ffffff } else { color },
-        );
-        if j == 0 {
-            glyph(c, cx, y + 174., '\u{e790}', 12., WHITE)
-        } else if j == col {
-            glyph(c, cx, y + 174., '\u{e73e}', 11., INK)
-        }
-        c.hit(b, format!("grid:color:{sel}:{j}"));
+    for row in 0..2 {
+        let cy = y + 158. + row as f32 * 72.;
+        style_controls(c, p, sel, row, [field, cy, fw], [field, cy + 36., fw]);
     }
-    let alpha = style(p, sel, "opacity");
-    let len = fw - 54.;
-    let cy = y + 218.;
-    c.fill([field + 5., cy - 2., len, 4.], 2., 0x40ffffff);
-    c.fill(
-        [field + 5., cy - 2., len * (4 - alpha) as f32 / 4., 4.],
-        2.,
-        ACC,
-    );
-    for i in 0..5 {
-        let dx = len / 4.;
-        let cx = field + 5. + dx * i as f32;
-        let b = [cx - dx / 2., cy - 13., dx, 26.];
-        let r = if 4 - i == alpha {
-            5.5
-        } else if inside(b, c.mouse) {
-            4.
-        } else {
-            2.5
-        };
-        c.fill(
-            [cx - r, cy - r, 2. * r, 2. * r],
-            r,
-            if 4 - i == alpha { WHITE } else { 0xc0c7e1fc },
-        );
-        c.hit(b, format!("grid:opacity:{sel}:{}", 4 - i));
-    }
-    c.text(
-        [edge - 47., cy - 15., 47., 30.],
-        &format!("{}%", 100 - alpha * 15),
-        12.,
-        WHITE,
-        true,
-        1,
-    );
+    let form_y = y + 40.;
     if split_fields {
-        draw_fields(c, p, sel, start, y + 250., w - 30.);
+        draw_fields(c, p, sel, start, form_y + 250., w - 30.);
     } else if !help.is_empty() {
-        c.fill([start, y + 245., w - 30., 1.], 0., LINE);
-        c.song_text([start, y + 248., w - 28., 25.], help, 11., MUTED, false);
+        c.fill([start, form_y + 245., w - 30., 1.], 0., LINE);
+        c.song_text(
+            [start, form_y + 248., w - 28., 25.],
+            help,
+            11.,
+            MUTED,
+            false,
+        );
     }
     if editable && !split_fields {
-        let b = [start, y + 273., w - 30., 32.];
+        let b = [start, form_y + 273., w - 30., 32.];
         c.input_surface(b);
         c.song_text(
-            [start + 9., y + 273., w - 48., 32.],
+            [start + 9., form_y + 273., w - 48., 32.],
             if sel == "ping" && arg(p, sel).is_empty() {
                 "留空自动检测网关"
             } else {
@@ -261,6 +375,7 @@ fn inspector(c: &mut Canvas, p: &V, sel: &str, x: f32, y: f32, w: f32) -> f32 {
         );
         c.hit(b, format!("edit:extra:{sel}"));
     }
+
     if !quick.is_empty() {
         let choice = components::get(sel).unwrap().selection(p);
         options(
@@ -368,6 +483,10 @@ fn tiles(c: &mut Canvas, p: &V, sel: &str, x: f32, y: f32, w: f32) -> f32 {
                 0x1effffff
             },
         );
+        let bg = background(p, id);
+        if bg >> 24 > 0 {
+            c.swatch([a + 1., y + 1., width - 2., 47.], 11., bg, 0);
+        }
         badge(c, id, a + 10., y + 9., 31., col);
         c.text(
             [
@@ -412,6 +531,9 @@ fn tiles(c: &mut Canvas, p: &V, sel: &str, x: f32, y: f32, w: f32) -> f32 {
     bottom
 }
 
+pub fn pin_inspector(width: f32, view: f32) -> bool {
+    width >= 652. && view >= 451.
+}
 pub fn editor(
     c: &mut Canvas,
     p: &V,
@@ -434,7 +556,7 @@ pub fn editor(
         w
     };
     let left = if split { w - side - 16. } else { w };
-    let sticky = split && viewport[1] >= 405.;
+    let sticky = pin_inspector(w, viewport[1]);
     let iy = if sticky { viewport[0] } else { y };
     let bottom = y + inspector(c, p, sel, r - side, iy, side);
     if !split {
@@ -507,4 +629,33 @@ pub fn editor(
         y += count.div_ceil(cols) as f32 * 53. + 6.;
     }
     y
+}
+
+pub fn compact_style(c: &mut Canvas, p: &V, id: &str, y: f32, w: f32) {
+    for (i, label) in ["占宽", "大小", "背景色", "不透明度"].iter().enumerate() {
+        c.text(
+            [20., y + 40. * i as f32, 70., 34.],
+            label,
+            12.5,
+            MUTED,
+            false,
+            -1,
+        );
+    }
+    let fw = w - 112.;
+    options(
+        c,
+        [92., y, fw, 34.],
+        &["半行", "整行"],
+        style(p, id, "span"),
+        &format!("grid:span:{id}"),
+    );
+    options(
+        c,
+        [92., y + 40., fw, 34.],
+        &["小", "中", "大"],
+        style(p, id, "size"),
+        &format!("grid:size:{id}"),
+    );
+    style_controls(c, p, id, 1, [92., y + 97., fw], [92., y + 137., fw]);
 }

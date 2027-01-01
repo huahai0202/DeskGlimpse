@@ -24,12 +24,17 @@ pub fn volume(input: bool, command: &str) -> Result<V> {
                 .clamp(0., 1.),
                 null(),
             )?,
+            _ if command.starts_with("level:")=>{
+                if let Ok(level)=command[6..].parse::<u8>() {
+                    control.SetMasterVolumeLevelScalar(level.min(100) as f32/100.,null())?;
+                }
+            }
             _ => {}
         }
         let muted = control.GetMute()?.as_bool();
         let level = (control.GetMasterVolumeLevelScalar()? * 100.).round();
         Ok(
-            json!({"text":if muted{"静音".to_string()}else{format!("{level}%")},"sub":if muted{"点击解除静音"}else{"点击静音"}}),
+            json!({"level":level as u32,"muted":muted,"progress":if muted {0.} else {level/100.},"text":if muted{"静音".to_string()}else{format!("{level}%")},"sub":if muted{"点击解除静音"}else{"点击静音"}}),
         )
     }
 }
@@ -129,4 +134,12 @@ impl Meter {
         }
         Ok(json!(self.values))
     }
+}
+
+pub fn panel_state(op:&str)->V{
+    let initialized=unsafe{CoInitializeEx(None,COINIT_MULTITHREADED).is_ok()};
+    if !initialized{return V::Null}
+    let state=json!([volume(false,op.strip_prefix("out:").unwrap_or("")).ok(),volume(true,op.strip_prefix("in:").unwrap_or("")).ok()]);
+    unsafe{CoUninitialize()};
+    state
 }

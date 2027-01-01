@@ -7,7 +7,9 @@ mod forecast;
 mod memos;
 mod metrics;
 mod player;
+mod quick;
 mod runtime;
+pub mod tools;
 pub use battery::device_name;
 pub use player::media_height;
 
@@ -44,6 +46,7 @@ pub enum Source {
     Spectrum,
     Hotspot,
     Codex,
+    Tool,
 }
 impl Source {
     pub fn worker(self) -> bool {

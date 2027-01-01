@@ -28,7 +28,7 @@ pub(super) fn draw(
         return;
     }
     let mut y = 0.;
-    let dark = data["dark"] == true;
+    let dark = col == INK;
     let accent = if dark { 0xff075989 } else { ACC };
     for row in list(&data["memos"]) {
         let b = [0., y, w, MEMO_ROW];

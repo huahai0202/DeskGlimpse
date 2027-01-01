@@ -12,7 +12,8 @@ pub(super) fn draw(
         ..
     }: super::View,
 ) {
-    let dark = data["dark"] == true;
+    c.hit([0., 0., 144., h], "expand:Weather");
+    let dark = col == INK;
     let o = &data["o"];
     let t = &data["weather"];
     let (x, y) = (0., (h - 60.) / 2.);

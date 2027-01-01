@@ -16,15 +16,40 @@ pub(super) fn draw(
         ..
     }: super::View,
 ) {
+    c.hit([0., 0., w, 22.], format!("expand:{id}"));
     let v = &d["samples"][id];
     let p = &d["o"];
     let data = |k: &str| s(&v[k]);
     let action = |c: &mut Canvas, b: Box4, k: &str, label: &str| {
         let [ox, oy, z] = c.tr;
         let hot = inside([ox + b[0] * z, oy + b[1] * z, b[2] * z, b[3] * z], c.mouse);
-        c.boxed(b, 7., if hot { 0x42a8d9ff } else { 0x19a8d9ff }, 0x42a8d9ff);
+        let ink = accent & 0xffffff;
+        let primary = matches!(k, "focus" | "mute");
+        let alpha = if hot {
+            0x50000000
+        } else if primary {
+            0x34000000
+        } else {
+            0x16000000
+        };
+        c.boxed(
+            b,
+            9.,
+            ink | alpha,
+            ink | if hot { 0x80000000 } else { 0x34000000 },
+        );
         c.text(b, label, 12., accent, true, 0);
         c.hit(b, format!("component:{id}:{k}"));
+    };
+    let muted = (fg & 0xffffff) | 0xc9000000;
+    let progress = |c: &Canvas, x: f32, y: f32, width: f32| {
+        if let Some(f) = v["progress"].as_f64() {
+            let fill = width * f.clamp(0., 1.) as f32;
+            c.fill([x, y, width, 3.5], 1.75, (fg & 0xffffff) | 0x37000000);
+            if fill > 0. {
+                c.fill([x, y, fill, 3.5], 1.75, accent);
+            }
+        }
     };
     let header = |c: &mut Canvas, title: &str| {
         badge(
@@ -33,7 +58,7 @@ pub(super) fn draw(
             0.,
             0.,
             22.,
-            if d["dark"] == true || style(p, id, "color") != 0 {
+            if fg == INK || style(p, id, "color") != 0 {
                 accent
             } else {
                 0
@@ -68,11 +93,7 @@ pub(super) fn draw(
             c.fill(
                 [x + if enabled { 21. } else { 3. }, 34., 14., 14.],
                 7.,
-                if enabled && d["dark"] != true {
-                    INK
-                } else {
-                    WHITE
-                },
+                if enabled && fg != INK { INK } else { WHITE },
             );
             c.hit(
                 [x - 4., 25., 46., 32.],
@@ -107,6 +128,10 @@ pub(super) fn draw(
         data("title")
     };
     header(c, title);
+    if matches!(id, "volume" | "mic") {
+        c.icon([w - 20., 4., 16., 15.], '\u{e76c}', accent);
+        c.hit([0., 0., w, 22.], format!("expand:{id}"));
+    }
     let value = if data("text").is_empty() {
         "—"
     } else {
@@ -117,7 +142,7 @@ pub(super) fn draw(
     };
     match id {
         "volume" => {
-            let pitch = w / 4.;
+            let pitch = (w + 4.) / 4.;
             for (i, (k, l)) in [
                 ("down", "−"),
                 ("mute", value),
@@ -127,29 +152,99 @@ pub(super) fn draw(
             .iter()
             .enumerate()
             {
-                action(c, [pitch * i as f32, 26., pitch - 3., 32.], k, l)
+                action(c, [pitch * i as f32, 25., pitch - 4., 27.], k, l)
             }
+            progress(c, 0., h - 3.5, w);
         }
         "focus" => {
-            c.text([0., 23., w - 99., 35.], value, 16., fg, true, -1);
-            action(c, [w - 100., 24., 49., 32.], "focus", data("sub"));
-            action(c, [w - 47., 24., 46., 32.], "reset", "重置")
+            c.text([0., 22., w - 100., 31.], value, 19., fg, true, -1);
+            progress(c, 0., h - 3.5, w);
+            action(c, [w - 100., 25., 49., 27.], "focus", data("sub"));
+            action(c, [w - 47., 25., 46., 27.], "reset", "重置")
         }
         "mic" | "sit" => {
-            line(c, 23., value, 14.);
-            c.text([0., 46., w, 20.], data("sub"), 11., accent, false, -1);
-            c.hit([0., 0., w, h], format!("component:{id}:{id}"))
+            line(c, 22., value, 15.);
+            c.song_text([1., 44., w - 2., 17.], data("sub"), 11., muted, false);
+            progress(c, 0., h - 3.5, w);
+            c.hit([0., 22., w, h - 22.], format!("component:{id}:{id}"))
         }
         "net" => {
             line(c, 24., value, 13.);
             if let Some(samples) = v["bars"].as_array() {
-                let step = (w - 4.) / samples.len().saturating_sub(1).max(1) as f32;
+                let step = (w - 6.) / samples.len().saturating_sub(1).max(1) as f32;
                 for (i, pair) in samples.windows(2).enumerate() {
                     let y = |v: &V| h - 3. - 18. * v.as_f64().unwrap_or(0.).clamp(0., 1.) as f32;
-                    let x = 2. + i as f32 * step;
+                    let x = 3. + i as f32 * step;
+                    let top = y(&pair[0]);
+                    c.fill(
+                        [x, top, step, h - 2. - top],
+                        1.,
+                        (accent & 0xffffff) | 0x24000000,
+                    );
+                    if i + 2 == samples.len() {
+                        c.fill([x + step - 2.5, y(&pair[1]) - 2.5, 5., 5.], 2.5, accent);
+                    }
                     c.segment([x, y(&pair[0])], [x + step, y(&pair[1])], accent);
                 }
             }
+        }
+        "ping" if value.ends_with(" ms") => {
+            c.song_text([0., 22., w - 4., 26.], value, 17., fg, true);
+            c.song_text([0., 47., w - 3., 20.], data("sub"), 11.5, muted, false);
+        }
+        "temp" if value.contains("°C") => {
+            let mut parts = value.split("   ");
+            let count = parts.clone().count().min(2);
+            let pitch = (w + 6.) / count as f32;
+            for (i, item) in parts.by_ref().take(count).enumerate() {
+                let x = i as f32 * pitch;
+                c.fill(
+                    [x, 26., pitch - 6., 27.],
+                    8.,
+                    (accent & 0xffffff) | 0x20000000,
+                );
+                c.text(
+                    [x, 26., pitch - 6., 27.],
+                    item,
+                    if count == 1 { 15. } else { 12. },
+                    fg,
+                    true,
+                    0,
+                );
+            }
+        }
+        "uptime" if let Some((hours, minutes)) = value.split_once(" 小时 ") => {
+            let pitch = (w + 6.) * 0.5;
+            for (i, t) in [format!("{hours} 小时"), minutes.to_owned()]
+                .iter()
+                .enumerate()
+            {
+                let x = pitch * i as f32;
+                c.fill(
+                    [x, 26., pitch - 6., 27.],
+                    8.,
+                    (accent & 0xffffff) | 0x20000000,
+                );
+                c.text([x, 26., pitch - 6., 27.], t, 14., fg, true, 0);
+            }
+        }
+        "days" | "holiday" if w >= 202. && !data("sub").is_empty() => {
+            let date = data("sub");
+            let width = 87.;
+            c.boxed(
+                [0., 29., width, 32.],
+                9.,
+                (accent & 0xffffff) | 0x25000000,
+                (accent & 0xffffff) | 0x38000000,
+            );
+            c.text([0., 29., width, 32.], date, 11.5, accent, true, 0);
+            c.song_text(
+                [width + 10., 26., w - width - 10., 38.],
+                value,
+                16.,
+                fg,
+                true,
+            );
         }
         _ => {
             let detail = data("sub");
@@ -164,12 +259,9 @@ pub(super) fn draw(
             };
             line(c, y, value, size);
             if !detail.is_empty() {
-                c.song_text([1., 46., w - 2., 20.], detail, 11.5, fg, false);
+                c.song_text([1., 46., w - 2., 20.], detail, 11.5, muted, false);
             }
-            if let Some(f) = v["progress"].as_f64() {
-                c.fill([0., h - 3., w, 3.], 1.5, 0x55a5afbb);
-                c.fill([0., h - 3., w * f.clamp(0., 1.) as f32, 3.], 1.5, accent)
-            }
+            progress(c, 0., h - 3.5, w);
         }
     }
 }
@@ -180,7 +272,7 @@ fn bars(c: &Canvas, v: &V, [x, y, w, h]: Box4, color: u32) {
             let len = (n.as_f64().unwrap_or(0.).clamp(0., 1.) as f32 * h).max(2.);
             c.fill(
                 [x + i as f32 * step, y + h - len, step * 0.72, len],
-                1.5,
+                (step * 0.36).min(5.),
                 color,
             )
         }
