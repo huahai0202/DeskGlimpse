@@ -149,7 +149,9 @@ pub(super) fn draw(
         c.icon([w - 20., 4., 16., 15.], '\u{e76c}', accent);
         c.hit([0., 0., w, 22.], format!("expand:{id}"));
     }
-    let value = if data("text").is_empty() {
+    let value = if id == "disk" && data("text").is_empty() {
+        "正在读取磁盘…"
+    } else if data("text").is_empty() {
         "—"
     } else {
         data("text")
@@ -174,10 +176,30 @@ pub(super) fn draw(
             progress(c, 0., h - 3.5, w);
         }
         "focus" => {
-            c.text([0., 22., w - 100., 31.], value, 19., fg, true, -1);
+            c.hit([0., 0., w, h], "expand:focus");
+            let tint = if fg == INK {
+                accent
+            } else if v["rest"] == true {
+                0xff79e5bc
+            } else {
+                0xffffaf83
+            };
+            let round = v["round"].as_u64().unwrap_or(1);
+            for i in 0..4 {
+                c.fill(
+                    [w - 46. + 12. * i as f32, 9., 9., 4.],
+                    2.,
+                    if i < round {
+                        tint
+                    } else {
+                        (fg & 0xffffff) | 0x39000000
+                    },
+                );
+            }
+            c.text([0., 22., w - 59., 38.], value, 26., fg, true, -1);
+            action(c, [w - 54., 26., 54., 30.], "focus", data("sub"));
+            c.text([0., 57., w, 19.], data("next"), 11., muted, false, -1);
             progress(c, 0., h - 3.5, w);
-            action(c, [w - 100., 25., 49., 27.], "focus", data("sub"));
-            action(c, [w - 47., 25., 46., 27.], "reset", "重置")
         }
         "mic" | "sit" => {
             line(c, 22., value, 15.);

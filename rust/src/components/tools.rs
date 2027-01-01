@@ -151,7 +151,15 @@ pub struct Tools {
 pub fn has_panel(id: &str) -> bool {
     matches!(
         id,
-        "timer" | "clipboard" | "brightness" | "Audio" | "Pad" | "volume" | "mic" | "capture"
+        "focus"
+            | "timer"
+            | "clipboard"
+            | "brightness"
+            | "Audio"
+            | "Pad"
+            | "volume"
+            | "mic"
+            | "capture"
     )
 }
 impl Tools {
@@ -160,7 +168,11 @@ impl Tools {
         self.last_light = None;
     }
     pub fn can_pin(&self) -> bool {
-        self.audio() || matches!(self.active.as_str(), "timer" | "clipboard" | "Pad")
+        self.audio()
+            || matches!(
+                self.active.as_str(),
+                "focus" | "timer" | "clipboard" | "Pad"
+            )
     }
     pub fn audio(&self) -> bool {
         matches!(self.active.as_str(), "Audio" | "volume" | "mic")
@@ -493,7 +505,9 @@ impl Tools {
             .len()
             .saturating_sub(self.page * self.limit())
             .min(self.limit());
-        let h = if self.active == "capture" {
+        let h = if self.active == "focus" {
+            420.
+        } else if self.active == "capture" {
             192.
         } else if self.audio() {
             if self.active == "Audio" {
@@ -577,6 +591,10 @@ impl Tools {
         }
         if self.audio() || self.active == "Pad" {
             self.device_panel(c, state, w, h);
+            return (w, h);
+        }
+        if self.active == "focus" {
+            Self::draw_focus(c, &state["samples"]["focus"]);
             return (w, h);
         }
         if timer {
@@ -826,6 +844,99 @@ impl Tools {
             false,
         );
     }
+    fn draw_focus(c: &mut Canvas, v: &V) {
+        if !v["text"].is_string() {
+            c.text(
+                [16., 160., 342., 40.],
+                "正在准备专注计时…",
+                15.,
+                MUTED,
+                false,
+                0,
+            );
+            return;
+        }
+        let color = if v["rest"] == true {
+            0xff79e5bc
+        } else {
+            0xffffaf83
+        };
+        let progress = v["progress"].as_f64().unwrap_or(0.).clamp(0., 1.) as f32;
+        let round = v["round"].as_u64().unwrap_or(1);
+        let center = [187., 148.];
+        c.fill([95., 56., 184., 184.], 92., color & 0xffffff | 0x0d000000);
+        for i in 0..120 {
+            let (sin, cos) = (std::f32::consts::TAU * i as f32 / 120.).sin_cos();
+            let at = |r: f32| [center[0] + sin * r, center[1] - cos * r];
+            let active = (i as f32) < progress * 120.;
+            c.segment(
+                at(if i % 5 == 0 { 79. } else { 84. }),
+                at(89.),
+                if active { color } else { 0x50ffffff },
+            );
+        }
+        let (sin, cos) = (std::f32::consts::TAU * progress).sin_cos();
+        c.fill([183. + sin * 86., 144. - cos * 86., 8., 8.], 4., color);
+        c.text([121., 94., 132., 25.], s(&v["title"]), 14., color, true, 0);
+        c.text([115., 116., 144., 56.], s(&v["text"]), 40., WHITE, true, 0);
+        c.text(
+            [126., 171., 122., 22.],
+            s(&v["status"]),
+            12.,
+            MUTED,
+            false,
+            0,
+        );
+        for i in 0..4 {
+            c.fill(
+                [160. + 14. * i as f32, 200., 11., 4.],
+                2.,
+                if i < round { color } else { 0x40ffffff },
+            );
+        }
+        c.text(
+            [16., 244., 342., 25.],
+            &format!(
+                "{}   ·   {}",
+                s(&v["next"]),
+                if v["auto"] == true {
+                    "自动开始"
+                } else {
+                    "手动开始"
+                }
+            ),
+            13.,
+            MUTED,
+            false,
+            0,
+        );
+        for (i, (label, value)) in [
+            ("当前轮次", format!("{round} / 4")),
+            ("本次完成", format!("{} 轮", v["completed"])),
+            ("已完成专注", format!("{} 分钟", v["minutes"])),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let x = 16. + i as f32 * 116.;
+            c.boxed([x, 278., 110., 58.], 11., 0x0dffffff, 0x18ffffff);
+            c.text([x, 282., 110., 20.], label, 11., MUTED, false, 0);
+            c.text([x, 302., 110., 28.], value, 16., WHITE, true, 0);
+        }
+        button(c, [16., 353., 65., 42.], "focus:reset", "重置", false);
+        if v["canExtend"] == true {
+            button(c, [88., 353., 76., 42.], "focus:extend", "+5 分钟", false);
+        }
+        button(c, [171., 353., 64., 42.], "focus:skip", "跳过", false);
+        button(
+            c,
+            [242., 353., 116., 42.],
+            "focus:focus",
+            s(&v["sub"]),
+            true,
+        );
+    }
+
     fn dial(c: &Canvas, seconds: u64, progress: f32) {
         let point = |step: f32, r: f32| {
             let (sin, cos) = (step * std::f32::consts::TAU / 60.).sin_cos();
@@ -1177,7 +1288,15 @@ fn clipboard_wheel_stops_at_ends() {
 #[test]
 fn pin_only_long_lived_tools() {
     let mut tools = Tools::default();
-    for id in ["timer", "clipboard", "Pad", "volume", "mic", "Audio"] {
+    for id in [
+        "focus",
+        "timer",
+        "clipboard",
+        "Pad",
+        "volume",
+        "mic",
+        "Audio",
+    ] {
         tools.active = id.into();
         assert!(tools.can_pin());
     }

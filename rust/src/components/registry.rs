@@ -253,7 +253,7 @@ pub const CATALOG: &[Component] = &[
         natural: 155.,
         fixed_width: false,
         boost: 1.0,
-        height: |_| 60.,
+        height: |_| 82.,
         render: metrics::draw,
     },
     Component {

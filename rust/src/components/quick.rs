@@ -3,7 +3,11 @@ pub fn switches(id: &str) -> &'static [(&'static str, &'static str)] {
     match id {
         "mic" => &[("MicTap", "单击切换静音")],
         "work" => &[("WeekdaysOnly", "周末显示休息")],
-        "focus" => &[("FocusSound", "阶段结束提示音")],
+        "focus" => &[
+            ("FocusSound", "阶段结束提示音"),
+            ("FocusAuto", "自动开始下一阶段"),
+            ("FocusLong", "每 4 轮长休息（休息时长 × 3）"),
+        ],
         "sit" => &[("SitSound", "提醒时播放声音")],
         "days" => &[
             ("ShowEventDate", "显示目标日期"),

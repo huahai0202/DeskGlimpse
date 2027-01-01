@@ -662,7 +662,9 @@ pub fn draw(
     let w = c.w;
     let h = c.h;
     crate::ui::panel_background(c, w, h, options);
-    c.hit([0., 0., w, 53.], "drag");
+    // Register the background first so all controls keep their own click targets.
+    c.hit([0., 0., w, h], "drag");
+    c.fill([w / 2. - 24., 4., 48., 3.], 1.5, 0x77afcbe0);
     if state.history.open {
         state.draw_agenda(c, pinned, today);
         return;

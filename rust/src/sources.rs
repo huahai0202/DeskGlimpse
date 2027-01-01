@@ -342,6 +342,14 @@ fn ping(host: &str) -> V {
         json!({"text":latency(elapsed),"sub":sub})
     }
 }
+fn disk_sample(rows: &V, tick: usize) -> V {
+    match rows.as_array() {
+        Some(a) if !a.is_empty() => a[tick % a.len()].clone(),
+        Some(_) => text("无可用分区"),
+        None => text("正在读取磁盘…"),
+    }
+}
+
 fn disks(spec: &str) -> V {
     let mut rows = Vec::new();
     for l in spec
@@ -431,44 +439,8 @@ pub(crate) fn schedule(setting: &str, now: NaiveTime) -> V {
     }
     json!({"text":countdown((span-elapsed) as u64),"sub":setting,"progress":elapsed as f32/span as f32})
 }
-#[derive(Default)]
-struct Focus {
-    silent: bool,
-    rest: bool,
-    deadline: Option<Instant>,
-    remaining: u64,
-}
-impl Focus {
-    fn view(&mut self, spec: &str, cmd: &str) -> V {
-        let (a, b) = spec.split_once('/').unwrap_or(("25", "5"));
-        let now = Instant::now();
-        if cmd == "reset" {
-            *self = Self::default()
-        }
-        if let Some(t) = self.deadline {
-            self.remaining = t.saturating_duration_since(now).as_secs_f64().ceil() as u64;
-            if self.remaining == 0 {
-                self.rest = !self.rest;
-                self.deadline = None;
-                if !self.silent {
-                    notify()
-                }
-            }
-        }
-        let full = if self.rest { mins(b, 5) } else { mins(a, 25) };
-        if self.remaining == 0 {
-            self.remaining = full
-        }
-        if cmd == "focus" {
-            self.deadline = if self.deadline.is_some() {
-                None
-            } else {
-                Some(now + Duration::from_secs(self.remaining))
-            }
-        }
-        json!({"progress":1.-self.remaining as f64/full as f64,"title":if self.rest{"休息时间"}else{"番茄专注"},"text":format!("{:02}:{:02}",self.remaining/60,self.remaining%60),"sub":if self.deadline.is_some(){"暂停"}else if self.remaining==full{"开始"}else{"继续"}})
-    }
-}
+mod focus;
+use focus::Focus;
 #[link(name = "user32")]
 unsafe extern "system" {
     fn MessageBeep(kind: u32) -> i32;
@@ -616,7 +588,7 @@ fn worker_config(p: &V) -> V {
         .iter()
         .map(|&id| (id.to_string(), json!(arg(p, id))))
         .collect();
-    json!({"Grid":{"slot":1,"sets":[ids],"args":args},"Eco":p["Eco"],"PingSeconds":p["PingSeconds"],"FocusSound":p["FocusSound"],"SitSound":p["SitSound"]})
+    json!({"Grid":{"slot":1,"sets":[ids],"args":args},"Eco":p["Eco"],"PingSeconds":p["PingSeconds"],"FocusAuto":p["FocusAuto"],"FocusLong":p["FocusLong"],"FocusSound":p["FocusSound"],"SitSound":p["SitSound"]})
 }
 impl LocalData {
     // Carry state across layout edits only while the source remains active.
@@ -712,6 +684,7 @@ fn run(mut p: V, proxy: Proxy, mut generation: u64, rx: mpsc::Receiver<Request>)
     let mut due = HashMap::new();
     let mut pending = std::collections::HashSet::new();
     let mut vals = json!({});
+    let mut disk_rows = V::Null;
     let mut old = V::Null;
     let mut enabled: Vec<_> = crate::components::enabled(&p)
         .filter(|c| c.source.worker())
@@ -749,6 +722,11 @@ fn run(mut p: V, proxy: Proxy, mut generation: u64, rx: mpsc::Receiver<Request>)
             }
             if key == "hotspot" {
                 hotspot_due = now + Duration::from_secs(if data["error"] == true { 6 } else { 1 });
+            }
+            if key == "disk" {
+                disk_rows = data;
+                next = now;
+                continue;
             }
             vals[key] = data;
         }
@@ -838,18 +816,11 @@ fn run(mut p: V, proxy: Proxy, mut generation: u64, rx: mpsc::Receiver<Request>)
                         });
                     }
                     if probe == Probe::Disk {
-                        if let Some(rows) = vals[k].as_array() {
-                            vals["diskRows"] = json!(rows);
-                        }
-                        if let Some(rows) = vals["diskRows"].as_array() {
-                            vals[k] = if rows.is_empty() {
-                                text("无有效分区")
-                            } else {
-                                rows[tick % rows.len()].clone()
-                            }
-                        }
+                        vals[k] = disk_sample(&disk_rows, tick);
                     }
                 } else if let Source::Sample(sample) = component.source {
+                    local.focus.auto = p["FocusAuto"] == true;
+                    local.focus.long_breaks = p["FocusLong"] != false;
                     local.focus.silent = p["FocusSound"] == false;
                     local.sit_silent = p["SitSound"] == false;
                     vals[k] = local.measure(sample, spec, action)
@@ -891,6 +862,9 @@ fn run(mut p: V, proxy: Proxy, mut generation: u64, rx: mpsc::Receiver<Request>)
             Ok(Request::Command(s)) => s,
             Ok(Request::Configure(epoch, config)) => {
                 local.reconcile(&p, &config);
+                if !has(&config, "disk") || arg(&p, "disk") != arg(&config, "disk") {
+                    disk_rows = V::Null;
+                }
                 if !has(&config, "spectrum") {
                     meter = None;
                 }
@@ -955,6 +929,16 @@ mod tests {
         assert_eq!(schedule("08:00-17:30", time)["text"], "休息中");
         assert_eq!(schedule("23:30-23:30", time)["text"], "班次时间相同");
         assert!(schedule("bad", time)["progress"].is_null());
+    }
+    #[test]
+    fn disk_never_publishes_an_array_or_blank() {
+        let rows = json!([{"text":"C"},{"text":"D"}]);
+        for (i, drive) in ["C", "D", "C"].iter().enumerate() {
+            assert_eq!(disk_sample(&rows, i)["text"], *drive);
+        }
+        for rows in [V::Null, json!([])] {
+            assert!(!disk_sample(&rows, 0)["text"].as_str().unwrap().is_empty());
+        }
     }
     #[test]
     fn timer_pause_and_reset() {

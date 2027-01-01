@@ -88,6 +88,7 @@ struct Panel {
     form: Form,
     window: Window,
     c: Canvas,
+    calendar_press: Option<(f32, f32)>,
     pressed: String,
     click: Option<Instant>,
     pinned: bool,
@@ -172,6 +173,7 @@ impl Panel {
             } else {
                 Form::default()
             },
+            calendar_press: None,
             pressed: String::new(),
             click: None,
             pinned: false,
@@ -1113,6 +1115,9 @@ impl App {
             "displaySettings" if i >= DETAIL => {
                 sources::open_settings(windows::core::w!("ms-settings:display"))
             }
+            _ if i == detail("focus") && cmd.starts_with("focus:") => {
+                self.dispatch_component(cmd);
+            }
             _ if i >= DETAIL => self.tools[i].action(cmd, &self.proxy),
             _ if i == DESK && (cmd.starts_with("memo_check:") || cmd.starts_with("memo_open:")) => {
                 let mut args = cmd.split(':');
@@ -1328,6 +1333,18 @@ impl App {
             WindowEvent::CursorMoved { position, .. } => {
                 let old = c.hovered().cloned();
                 c.mouse = (position.x as f32 / c.dpi, position.y as f32 / c.dpi);
+                if i == CAL
+                    && let Some((x, y)) = v.calendar_press
+                {
+                    if !desktop::held() {
+                        v.calendar_press = None;
+                    } else if (x - c.mouse.0).hypot(y - c.mouse.1) >= 5. {
+                        v.calendar_press = None;
+                        v.pressed.clear();
+                        let _ = v.window.drag_window();
+                        return false;
+                    }
+                }
                 if i == BOARD && v.pressed.starts_with("arrange:") {
                     if !desktop::held() {
                         v.pressed.clear();
@@ -1506,6 +1523,15 @@ impl App {
                 }
                 let hit = c.hovered().cloned();
                 let name = hit.as_ref().map(|a| a.cmd.as_str()).unwrap_or("");
+                if i == CAL {
+                    v.calendar_press = (state == ElementState::Pressed
+                        && (c.mouse.1 < 53.
+                            || name.starts_with("day:")
+                            || name.starts_with("month:"))
+                        && name != "drag"
+                        && !name.starts_with("edit:"))
+                    .then_some(c.mouse);
+                }
                 if state == ElementState::Pressed {
                     if i == SETTINGS && !v.window.is_maximized() {
                         use tao::window::ResizeDirection::*;
@@ -1860,10 +1886,11 @@ fn main() {
                 let animated = motion && app.components_animated();
                 let mut wake = maintenance;
                 if app.audio_pages.multiple() {
-                    let active = app.visible && app.views[DESK].as_ref().is_some_and(|v| {
-                        v.c.hits.iter().any(|h| h.cmd == "expand:Audio")
-                            && !v.c.hovered().is_some_and(|h| h.cmd == "expand:Audio")
-                    });
+                    let active = app.visible
+                        && app.views[DESK].as_ref().is_some_and(|v| {
+                            v.c.hits.iter().any(|h| h.cmd == "expand:Audio")
+                                && !v.c.hovered().is_some_and(|h| h.cmd == "expand:Audio")
+                        });
                     if let Some(page) = app.audio_pages.advance(time, active) {
                         app.state["audioPage"] = json!(page);
                         app.render(DESK);
@@ -1875,13 +1902,18 @@ fn main() {
                         sync_due = time + Duration::from_secs(1800);
                     }
                     let ms = components::clock::millis();
-                    let period = if app.p["ClockSeconds"] == true { 1000 } else { 60000 };
+                    let period = if app.p["ClockSeconds"] == true {
+                        1000
+                    } else {
+                        60000
+                    };
                     let tick = ms / period;
                     if tick != clock_tick {
                         clock_tick = tick;
                         app.render(DESK);
                     }
-                    wake = wake.min(Instant::now() + Duration::from_millis((period-ms%period) as u64));
+                    wake = wake
+                        .min(Instant::now() + Duration::from_millis((period - ms % period) as u64));
                 }
                 if let Some(check) = gap_check {
                     if time >= check {
@@ -1973,8 +2005,12 @@ fn main() {
                         if g != app.samples.generation {
                             return;
                         }
+                        let focus_changed = app.samples.values["focus"] != data["focus"];
                         app.samples.values = data;
                         app.state["samples"] = app.component_samples();
+                        if focus_changed && app.views[detail("focus")].is_some() {
+                            app.render(detail("focus"));
+                        }
                         if app.visible {
                             app.render(DESK)
                         }
@@ -2404,6 +2440,28 @@ fn component_inspector_render() {
         .build();
     let mut p = config::defaults();
     p["Grid"]["sets"][0] = json!(components::CATALOG.iter().map(|c| c.id).collect::<Vec<_>>());
+    let mut focus = Panel::new(detail("focus"), &events, &p);
+    focus.window.set_inner_size(LogicalSize::new(374., 420.));
+    let mut tools = components::tools::Tools::default();
+    tools.open("focus", &events.create_proxy());
+    let data = json!({"o":p,"samples":{"focus":sources::preview_focus("25/5")}});
+    focus.c.begin(&focus.window).unwrap();
+    tools.panel(&mut focus.c, &data, false);
+    focus.c.end(&focus.window).unwrap();
+    for cmd in [
+        "focus:focus",
+        "focus:skip",
+        "focus:reset",
+        "focus:extend",
+        "pin",
+    ] {
+        assert!(focus.c.hits.iter().any(|h| h.cmd == cmd));
+    }
+    if let Ok(dir) = std::env::var("DG_INSPECTOR_PREVIEW") {
+        focus
+            .c
+            .export_test_frame(&std::path::Path::new(&dir).join("FocusPanel.png"));
+    }
     let mut cal = Panel::new(CAL, &events, &p);
     cal.window.set_inner_size(LogicalSize::new(476., 566.));
     let example = format!("agenda_note:{}:1", chrono::Local::now().date_naive());
@@ -2427,6 +2485,17 @@ fn component_inspector_render() {
             _ => "agenda_edit",
         };
         assert!(cal.c.hits.iter().any(|h| h.cmd == cmd));
+        if name == "Calendar" {
+            for (point, action) in [
+                ((80., 24.), "picker"),
+                ((220., 25.), "memo_history"),
+                ((80., 62.), "drag"),
+                ((238., 5.), "drag"),
+            ] {
+                cal.c.mouse = point;
+                assert_eq!(cal.c.hovered().unwrap().cmd, action);
+            }
+        }
         if let Ok(dir) = std::env::var("DG_INSPECTOR_PREVIEW") {
             cal.c
                 .export_test_frame(&std::path::Path::new(&dir).join(format!("{name}.png")));
@@ -2477,6 +2546,8 @@ fn component_inspector_render() {
                 .export_test_frame(&std::path::Path::new(&dir).join("WeatherDetail.png"));
         }
     }
+    let mut d = d;
+    d["samples"]["focus"] = sources::preview_focus("25/5");
     panel.form.tab = 4;
     for width in [792., 440.] {
         panel.window.set_inner_size(LogicalSize::new(width, 646.));
@@ -2520,6 +2591,7 @@ fn component_inspector_render() {
                         (id, section, width as i32),
                         ("RecentMemos", 0, 792)
                             | ("Clock", 1, 792)
+                            | ("focus", 0, 792)
                             | ("work", 0, 440)
                             | ("Weather", 0, 792)
                     )

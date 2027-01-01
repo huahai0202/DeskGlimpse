@@ -26,11 +26,11 @@ impl AudioPages {
     }
 
     pub fn multiple(&self) -> bool {
-        self.count > 2
+        self.count > 1
     }
 
     fn step(&mut self, previous: bool) {
-        let pages = self.count.div_ceil(2);
+        let pages = self.count;
         self.page = (self.page + if previous { pages - 1 } else { 1 }) % pages;
     }
 
@@ -65,7 +65,7 @@ fn audio_paging() {
     let mut p = AudioPages::default();
     let start = Instant::now();
     let at = |s| start + Duration::from_secs(s);
-    let devices = serde_json::json!({"items":[1,2,3,4,5]});
+    let devices = serde_json::json!({"items":[1,2,3]});
     p.set_devices(&devices);
     assert_eq!(p.advance(start, true), None);
     assert_eq!(p.advance(at(5), true), Some(1));
@@ -77,6 +77,9 @@ fn audio_paging() {
     assert_eq!(p.advance(at(14), true), None);
     assert_eq!(p.advance(at(19), true), Some(0));
     assert_eq!(p.set_devices(&serde_json::json!({"items":[1,2]})), 0);
+    assert!(p.multiple());
+    assert_eq!(p.wheel(1.), 1);
+    assert_eq!(p.set_devices(&serde_json::json!({"items":[1]})), 0);
     assert!(!p.multiple());
 }
 
@@ -95,36 +98,20 @@ pub(super) fn draw(
     if key == "audio"
         && let Some(items) = data[key]["items"].as_array().filter(|a| a.len() > 1)
     {
-        let page = data["audioPage"].as_u64().unwrap_or(0) as usize % items.len().div_ceil(2);
-        let pair = &items[page * 2..items.len().min(page * 2 + 2)];
-        for (i, item) in pair.iter().enumerate() {
-            let y = if pair.len() == 1 { 17. } else { i as f32 * 34. };
-            let pct = item["pct"].as_u64();
-            let color = if pct.is_some_and(|p| p <= 20) {
-                0xffff7676
-            } else {
-                0xff73d7ff
-            };
-            c.image([0., y, 24., 20.], key, None, 1.);
-            c.text([30., y, 139., 20.], s(&item["name"]), 13., col, true, -1);
-            c.text(
-                [170., y, 46., 20.],
-                &pct.map_or("—".into(), |p| format!("{p}%")),
-                14.,
-                color,
-                true,
-                1,
-            );
-            if let Some(p) = pct {
-                c.fill([2., y + 24., 214., 3.], 1.5, 0x889daebb);
-                if p > 0 {
-                    c.fill([2., y + 24., 2.14 * p as f32, 3.], 1.5, color);
-                }
-            }
-        }
+        let page = data["audioPage"].as_u64().unwrap_or(0) as usize % items.len();
+        battery(
+            c,
+            &items[page],
+            key,
+            [0., 4.],
+            col,
+            frame,
+            &data["o"],
+            Some((page, items.len())),
+        );
         return;
     }
-    battery(c, &data[key], key, [0., 4.], col, frame, &data["o"]);
+    battery(c, &data[key], key, [0., 4.], col, frame, &data["o"], None);
 }
 pub fn device_name<'a>(o: &'a V, v: &'a V, pad: bool) -> &'a str {
     let custom = s(&o[if pad { "PadName" } else { "AudioName" }]).trim();
@@ -139,7 +126,16 @@ pub fn device_name<'a>(o: &'a V, v: &'a V, pad: bool) -> &'a str {
             .unwrap_or("蓝牙耳机")
     }
 }
-fn battery(c: &mut Canvas, v: &V, k: &str, [x, y]: [f32; 2], col: u32, frame: usize, o: &V) {
+fn battery(
+    c: &mut Canvas,
+    v: &V,
+    k: &str,
+    [x, y]: [f32; 2],
+    col: u32,
+    frame: usize,
+    o: &V,
+    page: Option<(usize, usize)>,
+) {
     let pad = k == "pad";
     let pct = v["pct"].as_i64();
     let lvl = v["level"].as_u64();
@@ -164,7 +160,21 @@ fn battery(c: &mut Canvas, v: &V, k: &str, [x, y]: [f32; 2], col: u32, frame: us
         status.to_owned()
     };
     let online = v["online"] == true;
-    let name = device_name(o, v, pad);
+    let name = if page.is_some() {
+        s(&v["name"])
+    } else {
+        device_name(o, v, pad)
+    };
+    if let Some((i, count)) = page {
+        c.text(
+            [x + 161., y + 34., 55., 16.],
+            &format!("{} / {}", i + 1, count),
+            11.,
+            col,
+            false,
+            1,
+        );
+    }
     let accent = if !online {
         if status == "已识别" {
             0xffffd181
@@ -216,14 +226,18 @@ fn battery(c: &mut Canvas, v: &V, k: &str, [x, y]: [f32; 2], col: u32, frame: us
             .unwrap_or(&"—")
             .to_string()
     });
-    c.rolling(
-        pad as usize,
-        [x + 163., y + 2., 53., 36.],
-        &val,
-        22.,
-        col,
-        1,
-    );
+    if page.is_some() {
+        c.text([x + 163., y + 2., 53., 36.], &val, 22., accent, true, 1);
+    } else {
+        c.rolling(
+            pad as usize,
+            [x + 163., y + 2., 53., 36.],
+            &val,
+            22.,
+            col,
+            1,
+        );
+    }
     let bar = [x + 3., y + 54., 213., 5.];
     c.fill([bar[0] - 1., bar[1] - 1., 215., 7.], 3.5, 0x6506111f);
     c.fill(bar, 2.5, if online { 0x889daebb } else { 0xd5c8d3dd });
@@ -236,7 +250,7 @@ fn battery(c: &mut Canvas, v: &V, k: &str, [x, y]: [f32; 2], col: u32, frame: us
         c.reset_meter(pad as usize);
         bar[2]
     } else {
-        let width = bar[2] * c.meter(pad as usize, f, o["Motion"] == true);
+        let width = bar[2] * c.meter(pad as usize, f, page.is_none() && o["Motion"] == true);
         c.fill([bar[0], bar[1], width, 5.], 2.5, accent);
         width
     };
