@@ -333,12 +333,16 @@ pub fn save(p: &V) -> Res<()> {
 // the original missing-field defaults and keep their own page boundaries.
 fn first_run() -> V {
     let mut p = defaults();
-    p["Grid"]["sets"][0] = json!([
-        "Clock", "Audio", "Weather", "net", "RecentMemos", "days", "holiday", "spectrum", "Media",
-        "capture", "disk", "perf", "ping", "volume", "sit", "Pad", "hotspot", "timer", "focus", "codex",
-        "clipboard", "uptime", "temp", "work", "brightness", "year", "power"
+    // Keep each page on its own line so the break offsets are easy to review.
+    #[rustfmt::skip]
+    let order = json!([
+        "Clock", "Weather", "net", "days", "RecentMemos", "holiday", "Media", "spectrum",
+        "Audio", "Pad", "hotspot", "perf", "sit", "timer", "clipboard", "year", "uptime", "temp", "codex",
+        "capture", "disk", "volume", "focus", "ping", "work", "power", "brightness"
     ]);
-    p["Grid"]["breaks"] = json!([9, 20]);
+    p["Grid"]["sets"][0] = order;
+    p["Grid"]["single"][0] = json!(true);
+    p["Grid"]["breaks"] = json!([8, 19]);
     p["Grid"]["style"][0] = json!({
         "Audio":{"bgColor":4,"bgOpacity":0,"color":4},
         "Clock":{"bgColor":0,"bgOpacity":0,"color":4,"size":2},
@@ -367,7 +371,8 @@ fn first_run_layout_is_valid_and_complete() {
     crate::grid::unify(&mut p);
     assert!(valid(&p).is_ok());
     assert!(crate::grid::valid(&p["Grid"]));
-    assert_eq!(crate::grid::breaks(&p), Some(vec![9, 20]));
+    assert!(crate::grid::single_row(&p, 344.));
+    assert_eq!(crate::grid::breaks(&p), Some(vec![8, 19]));
     let ids = crate::grid::ids(&p);
     assert_eq!(ids.len(), crate::components::CATALOG.len());
     for component in crate::components::CATALOG {

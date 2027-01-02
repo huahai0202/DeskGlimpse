@@ -49,6 +49,8 @@ pub(super) fn layout(d: &V) -> (f32, Vec<Page<'_>>) {
         else {
             continue;
         };
+        // Scale the entire single-column clock, including its hit areas and row height.
+        let z = if single && id == "Clock" { z * 1.25 } else { z };
         let inset = pad / z;
         let w = if single || pad > 0. {
             cell / z

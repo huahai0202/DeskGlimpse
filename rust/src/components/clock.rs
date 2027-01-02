@@ -94,37 +94,42 @@ pub(super) fn draw(
         "星期{}",
         ["一", "二", "三", "四", "五", "六", "日"][now.weekday().num_days_from_monday() as usize]
     );
-    if w >= 240. {
+    if w >= 240. || (w >= 200. && options["Grid"]["single"][crate::grid::index(options)] == true) {
         let split = h - 25.;
         c.hit([0., 0., w, split], "expand:Clock");
         c.hit([0., split, w, h - split], "calendar");
         let mid = w * 0.5;
         let display = now.format(format).to_string();
-        let size = if short && seconds { 32. } else { 38. };
+        let size = match (short, seconds) {
+            (true, true) => 32.,
+            (false, false) => 43.,
+            _ => 38.,
+        };
         c.clock_line([0., 0., w, split], &display, size, col, 0);
-        let label = format!("{date_text}  ·  {weekday}");
-        let text_w = c.label_width(&label, 14.).min(w - 46.);
-        let start = mid - (text_w + 23.) * 0.5;
-        let center = split + 13.;
-        let rule = (start - 14.).max(0.);
-        let tint = (col & 0xffffff) | 0x39_000000;
-        if rule > 12. {
-            c.fill([0., center, rule, 1.], 0.5, tint);
-            c.fill([w - rule, center, rule, 1.], 0.5, tint);
-        }
-        c.icon(
-            [start, center - 7.5, 16., 15.],
-            '\u{e787}',
-            if dark { 0xff005a80 } else { ACC },
-        );
+        let accent = if dark { 0xff005a80 } else { ACC };
+        let chip = (c.label_width(&weekday, 12.) + 16.).min(w * 0.32);
+        let date_w = c.label_width(&date_text, 14.).min(w - chip - 34.);
+        let row = if short || seconds {
+            (date_w + 20. + chip + 14.).max(168.)
+        } else {
+            date_w + 20. + chip + 10.
+        };
+        let left = mid - row * 0.5;
+        let right = left + row - chip;
+        let cy = split + 12.;
+        c.icon([left, cy - 7., 15., 14.], '\u{e787}', accent);
         c.text(
-            [start + 23., split + 1., text_w, 24.],
-            &label,
+            [left + 20., cy - 12., date_w, 24.],
+            &date_text,
             14.,
             col,
             true,
-            0,
+            -1,
         );
+        let badge = [right, cy - 10., chip, 20.];
+        c.fill(badge, 10., (accent & 0xffffff) | 0x22000000);
+        c.text(badge, &weekday, 12., accent, true, 0);
+
         return;
     }
     let date = [x, y + 39., 144., 26.];

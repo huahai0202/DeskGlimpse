@@ -1276,7 +1276,7 @@ impl App {
                 }
                 let op = view.form.action(cmd);
                 if view.form.tab == 4
-                    && (cmd == "solo"
+                    && (cmd == "restore_layout"
                         || cmd.starts_with("tile:")
                         || cmd.starts_with("grid:")
                         || cmd == "preview")
@@ -2704,9 +2704,9 @@ fn component_inspector_render() {
     }
     for (x, y, cmd) in [
         (172., 21., "expand:Clock"),
-        (102., 60., "calendar"),
-        (172., 60., "calendar"),
-        (242., 60., "calendar"),
+        (102., 76., "calendar"),
+        (172., 76., "calendar"),
+        (242., 76., "calendar"),
     ] {
         focus.c.mouse = (x, y);
         assert_eq!(focus.c.hovered().unwrap().cmd, cmd);
@@ -3075,11 +3075,11 @@ fn component_inspector_render() {
                         .iter()
                         .any(|h| h.cmd.starts_with("component:") || h.cmd.starts_with("expand:"))
                 );
-                if width == 440. {
-                    let nav = hits.iter().find(|h| h.cmd == "tab:3").unwrap();
-                    let solo = hits.iter().find(|h| h.cmd == "solo").unwrap();
-                    assert!(nav.b[0] + nav.b[2] < solo.b[0]);
-                }
+                assert!(
+                    !hits
+                        .iter()
+                        .any(|h| matches!(h.cmd.as_str(), "solo" | "restore_layout"))
+                );
                 assert!(!hits.iter().any(|h| h.cmd == "board:open"));
                 if form::guide::available(id) {
                     assert!(hits.iter().any(|h| h.cmd == format!("guide:{id}")));

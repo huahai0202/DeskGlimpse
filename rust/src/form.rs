@@ -631,10 +631,9 @@ impl Form {
                 }
             }
             "clear_countdown" => crate::grid::cycle_day(&mut self.draft, true),
-            "solo" => {
-                let selected = self.selected().to_owned();
-                crate::grid::solo(&mut self.draft, &selected);
-                self.tile = selected;
+            "restore_layout" if crate::grid::can_restore_layout(&self.draft) => {
+                crate::grid::restore_layout(&mut self.draft);
+                self.tile = self.selected().to_owned();
                 self.locate_tile = true;
                 self.pos = 0.;
             }
@@ -956,21 +955,14 @@ impl Form {
                 "‹ 返回组件",
                 false,
             );
-        } else if self.tab == 4 {
-            let count = crate::grid::ids(&self.draft).len();
-            if count > 1 || self.draft["Grid"]["previous"].is_array() {
-                button(
-                    c,
-                    [x + width - 106., 58., 106., 33.],
-                    "solo",
-                    if count == 1 {
-                        "恢复布局"
-                    } else {
-                        "仅显示此项"
-                    },
-                    false,
-                );
-            }
+        } else if self.tab == 4 && crate::grid::can_restore_layout(&self.draft) {
+            button(
+                c,
+                [x + width - 106., 58., 106., 33.],
+                "restore_layout",
+                "恢复布局",
+                false,
+            );
         }
         let restore = d["weather"]["hiddenAlerts"] == true;
         let actions_width = if restore { 265. } else { 100. };
@@ -1602,7 +1594,7 @@ mod tests {
         assert!(config::valid(&f.draft).is_err());
     }
     #[test]
-    fn every_component_can_be_shown_alone_and_restored() {
+    fn selecting_components_preserves_layout() {
         let mut f = Form::new(&config::defaults());
         crate::grid::unify(&mut f.draft);
         f.action("tab:4");
@@ -1610,11 +1602,8 @@ mod tests {
             f.action(&format!("grid:add:{id}"));
         }
         let before = crate::grid::ids(&f.draft).to_vec();
-        for (i, id) in before.iter().enumerate() {
+        for i in 0..before.len() {
             f.action(&format!("tile:{i}"));
-            f.action("solo");
-            assert_eq!(crate::grid::ids(&f.draft), std::slice::from_ref(id));
-            f.action("solo");
             assert_eq!(crate::grid::ids(&f.draft), before);
         }
         for id in ["Weather", "Audio", "Pad", "Media"] {

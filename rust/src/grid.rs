@@ -302,25 +302,18 @@ pub fn unify(p: &mut V) {
         p.as_object_mut().unwrap().remove(key);
     }
 }
-pub fn solo(p: &mut V, id: &str) {
-    if !active(p) || name(id).is_empty() {
+pub fn can_restore_layout(p: &V) -> bool {
+    active(p) && ids(p).len() == 1 && p["Grid"]["previous"].is_array()
+}
+// Keep the way back for profiles saved in the old single-component mode.
+pub fn restore_layout(p: &mut V) {
+    if !can_restore_layout(p) {
         return;
     }
     let i = index(p);
-    if ids(p).len() == 1 && has(p, id) {
-        if !p["Grid"]["previous"].is_array() {
-            return;
-        }
-        p["Grid"]["sets"][i] = p["Grid"]["previous"].take();
-        p["Grid"]["split"] = p["Grid"]["previousSplit"].take();
-        p["Grid"]["breaks"] = p["Grid"]["previousBreaks"].take();
-    } else {
-        p["Grid"]["previousSplit"] = p["Grid"]["split"].take();
-        p["Grid"]["previousBreaks"] = p["Grid"]["breaks"].take();
-        p["Grid"]["breaks"] = json!([]);
-        p["Grid"]["previous"] = p["Grid"]["sets"][i].take();
-        p["Grid"]["sets"][i] = json!([id]);
-    }
+    p["Grid"]["sets"][i] = p["Grid"]["previous"].take();
+    p["Grid"]["split"] = p["Grid"]["previousSplit"].take();
+    p["Grid"]["breaks"] = p["Grid"]["previousBreaks"].take();
 }
 const COLORS: [u32; 6] = [
     0, 0xff87d9ff, 0xffc4afff, 0xffffb292, 0xffffdb81, 0xff92e4cd,
@@ -873,7 +866,7 @@ mod tests {
         assert!(config::valid(&f.draft).is_ok());
     }
     #[test]
-    fn preserve_current_layout_and_solo() {
+    fn preserve_current_layout_and_restore_legacy_snapshot() {
         let mut p = config::defaults();
         p["Grid"]["slot"] = json!(3);
         p["Grid"]["auto"] = json!(true);
@@ -882,9 +875,13 @@ mod tests {
         assert_eq!(original, ids(&p));
         assert!(!has(&p, "Weather"));
         assert!(p["Grid"]["auto"].is_null());
-        solo(&mut p, "Media");
-        assert_eq!(ids(&p), &[json!("Media")]);
-        solo(&mut p, "Media");
+        p["Grid"]["previous"] = p["Grid"]["sets"][2].take();
+        p["Grid"]["previousBreaks"] = json!([2]);
+        p["Grid"]["sets"][2] = json!(["Media"]);
+        assert!(can_restore_layout(&p));
+        restore_layout(&mut p);
+        assert!(!can_restore_layout(&p));
+        assert_eq!(breaks(&p), Some(vec![2]));
         assert_eq!(ids(&p), original);
         unify(&mut p);
         assert_eq!(ids(&p), original);
@@ -940,8 +937,6 @@ mod tests {
         let mut saved = config::defaults();
         load_layout(&mut saved, &p);
         assert_eq!(saved["Grid"], p["Grid"]);
-        solo(&mut saved, "net");
-        solo(&mut saved, "net");
         assert_eq!(boundary(&saved), 2);
         change(&mut saved, "remove:Clock", &mut sel);
         assert_eq!(boundary(&saved), 1);
