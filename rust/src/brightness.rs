@@ -1,50 +1,108 @@
 //! DDC/CI for external panels and Windows WMI for internal displays.
 //! Only run on a worker. A write must match the screen the user dragged.
 use crate::{V, desktop, json, ui::s};
-use std::{os::windows::process::CommandExt, process::Command};
+use serde::Deserialize;
 use windows::{
     Win32::{Devices::Display::*, Foundation::POINT, Graphics::Gdi::*},
     core::PCWSTR,
 };
+use wmi::WMIConnection;
 
 fn target(lo: u32, hi: u32, pct: u32) -> u32 {
     lo + (((hi - lo) as u64 * pct.min(100) as u64 + 50) / 100) as u32
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Monitor {
+    instance_name: String,
+    user_friendly_name: Option<Vec<u16>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Panel {
+    instance_name: String,
+    current_brightness: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct PanelMethods {
+    instance_name: String,
+    #[serde(rename = "__Path")]
+    path: String,
+}
+
+const SET_BRIGHTNESS: &str = "WmiSetBrightness";
+
+fn brightness_args(con: &WMIConnection, level: u32) -> Option<wmi::IWbemClassWrapper> {
+    let class = con.get_object("WmiMonitorBrightnessMethods").ok()?;
+    let args = class
+        .get_method(SET_BRIGHTNESS)
+        .ok()??
+        .spawn_instance()
+        .ok()?;
+    args.put_property("Timeout", 0u32).ok()?;
+    args.put_property("Brightness", level.min(100) as u8).ok()?;
+    Some(args)
+}
+
+fn active_methods(con: &WMIConnection) -> wmi::WMIResult<Vec<PanelMethods>> {
+    con.raw_query("SELECT * FROM WmiMonitorBrightnessMethods WHERE Active = TRUE")
+}
+
+fn set_panel(con: &WMIConnection, id: &str, level: u32) -> bool {
+    let Ok(methods) = active_methods(con) else {
+        return false;
+    };
+    let Some(panel) = methods.iter().find(|m| m.instance_name == id) else {
+        return false;
+    };
+    // Use the provider's object path, never concatenate a device ID into WQL.
+    let Some(args) = brightness_args(con, level) else {
+        return false;
+    };
+    let result = con
+        .exec_method(&panel.path, SET_BRIGHTNESS, Some(&args))
+        .ok()
+        .flatten()
+        .and_then(|out| out.get_property("ReturnValue").ok());
+    matches!(result, Some(wmi::Variant::UI4(0) | wmi::Variant::I4(0)))
+}
+
 fn internal(write: Option<(&str, u32)>) -> V {
-    let Some(root) = std::env::var_os("SystemRoot") else {
+    let Ok(con) = WMIConnection::with_namespace_path(r"ROOT\WMI") else {
         return V::Null;
     };
-    // Instance identifiers are data, never interpolated into PowerShell.
-    let mut cmd = Command::new(
-        std::path::Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
-    );
-    let (id, level) = write.unwrap_or(("", 0));
-    let script = r#"
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$ErrorActionPreference='SilentlyContinue'
-$names=@{}
-Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorID -OperationTimeoutSec 3 | ForEach-Object {
-    $names[$_.InstanceName.Split('\')[1]]=-join ($_.UserFriendlyName | Where-Object {$_} | ForEach-Object {[char]$_})
-}
-$ok=$false
-if($env:DG_PANEL){
- $m=Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods -OperationTimeoutSec 3 | Where-Object { $_.InstanceName -eq $env:DG_PANEL -and $_.Active }
- if($m){$result=Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{Timeout=[uint32]0;Brightness=[byte]$env:DG_VALUE} -OperationTimeoutSec 3
- $ok=($null -ne $result -and $result.ReturnValue -eq 0);Start-Sleep -Milliseconds 200}
-}
-$rows=@(Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness -OperationTimeoutSec 3 | Where-Object Active | ForEach-Object {
- @{id=$_.InstanceName;level=[int]$_.CurrentBrightness}
-})
-@{names=$names;rows=$rows;ok=$ok}|ConvertTo-Json -Depth 4 -Compress
-"#;
-    cmd.creation_flags(0x08000000)
-        .env("DG_PANEL", id)
-        .env("DG_VALUE", level.min(100).to_string())
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-        .ok()
-        .and_then(|out| serde_json::from_slice(&out.stdout).ok())
+    let mut names = json!({});
+    if let Ok(monitors) =
+        con.raw_query::<Monitor>("SELECT InstanceName, UserFriendlyName FROM WmiMonitorID")
+    {
+        for m in monitors {
+            if let (Some(model), Some(raw)) =
+                (m.instance_name.split('\\').nth(1), m.user_friendly_name)
+            {
+                let name = String::from_utf16_lossy(&raw);
+                let name = name.trim_end_matches('\0').trim();
+                if !name.is_empty() {
+                    names[model] = json!(name);
+                }
+            }
+        }
+    }
+    let ok = write.is_some_and(|(id, level)| set_panel(&con, id, level));
+    if ok {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let rows: Vec<_> = con
+        .raw_query::<Panel>(
+            "SELECT InstanceName, CurrentBrightness FROM WmiMonitorBrightness WHERE Active = TRUE",
+        )
         .unwrap_or_default()
+        .into_iter()
+        .map(|p| json!({"id":p.instance_name,"level":p.current_brightness}))
+        .collect();
+    json!({"names":names,"rows":rows,"ok":ok})
 }
 struct Handles(Vec<PHYSICAL_MONITOR>);
 impl Drop for Handles {
@@ -159,9 +217,28 @@ mod tests {
     #[test]
     #[ignore = "read-only local display probe"]
     fn local_display() {
+        let con = wmi::WMIConnection::with_namespace_path(r"ROOT\WMI").unwrap();
+        let methods = super::active_methods(&con).unwrap();
+        // Prepare a local input object only. Never invoke the setter in this test.
+        let args = super::brightness_args(&con, 120).unwrap();
+        assert!(matches!(
+            args.get_property("Brightness"),
+            Ok(wmi::Variant::UI1(100))
+        ));
+        assert!(matches!(
+            args.get_property("Timeout"),
+            Ok(wmi::Variant::UI4(0))
+        ));
         let v = super::scan(None);
         let rows = v["rows"].as_array().unwrap();
         for row in rows {
+            if row["kind"] == "WMI" {
+                assert!(
+                    methods
+                        .iter()
+                        .any(|m| row["id"] == m.instance_name && !m.path.is_empty())
+                );
+            }
             println!("{} {} {}", row["kind"], row["name"], row["level"]);
         }
         assert!(

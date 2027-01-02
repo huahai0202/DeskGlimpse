@@ -53,12 +53,6 @@
       <CheckBox Name="desktop" IsChecked="True">创建桌面快捷方式</CheckBox>
       <CheckBox Name="launch" IsChecked="True">完成后启动</CheckBox>
      </StackPanel>
-     <Expander Name="advanced" Header="高级选项" Foreground="#646464" Margin="0,12,0,0" IsExpanded="False">
-      <StackPanel Margin="6,7,0,0">
-       <CheckBox Name="battery">启用黑武士 4 后台电量读取</CheckBox>
-       <TextBlock Foreground="#666666" FontSize="13" Margin="0,4">使用内置服务模式，需要管理员权限及飞智过滤驱动。</TextBlock>
-      </StackPanel>
-     </Expander>
     </StackPanel>
     <TextBlock Name="status" TextWrapping="Wrap" Foreground="#393939" Margin="0,12,0,0" Visibility="Collapsed"/>
     <ProgressBar Foreground="Black" Background="#EFEFEF" Name="progress" Height="3" Margin="0,10,0,0" Visibility="Collapsed" IsIndeterminate="True"/>

@@ -5,6 +5,11 @@ use std::thread;
 impl App {
     pub(crate) fn component_samples(&self) -> V {
         let mut samples = self.samples.values.clone();
+        for id in local_lists() {
+            if grid::has(&self.p, id) {
+                samples[id] = self.tools[crate::detail(id)].extra.sample();
+            }
+        }
         // The date picker previews changes before the saved worker configuration changes.
         let now = chrono::Local::now();
         if grid::has(&self.p, "days") {
@@ -35,13 +40,12 @@ impl App {
                 samples["work"] = sources::schedule(grid::arg(&self.p, "work"), now.time());
             }
         }
-        if self.views[SETTINGS].is_some() {
-            if grid::has(&self.p, "focus")
-                && (samples["focus"].is_null()
-                    || grid::arg(&self.p, "focus") != grid::arg(&self.saved, "focus"))
-            {
-                samples["focus"] = sources::preview_focus(grid::arg(&self.p, "focus"));
-            }
+        if self.views[SETTINGS].is_some()
+            && grid::has(&self.p, "focus")
+            && (samples["focus"].is_null()
+                || grid::arg(&self.p, "focus") != grid::arg(&self.saved, "focus"))
+        {
+            samples["focus"] = sources::preview_focus(grid::arg(&self.p, "focus"));
         }
         self.tools[crate::detail("brightness")].samples(&self.p, &mut samples);
         if let Some(tool) = self
@@ -62,7 +66,6 @@ impl App {
         components::enabled(&self.p).any(|c| match c.source {
             components::Source::Weather => true,
             components::Source::Audio => self.audio["status"] == "充电中",
-            components::Source::Pad => self.pad["status"] == "充电中",
             components::Source::Media => self.media["playing"] == true,
             _ => false,
         })
@@ -97,6 +100,18 @@ impl App {
         }
     }
     pub(crate) fn update_components(&mut self) {
+        for id in local_lists() {
+            if grid::has(&self.p, id) {
+                self.tools[crate::detail(id)].extra.load(id);
+            }
+        }
+        super::extras::icons::sync(
+            ["stash", "launcher"]
+                .into_iter()
+                .filter(|id| grid::has(&self.p, id))
+                .flat_map(|id| self.tools[crate::detail(id)].extra.items.iter()),
+            &self.proxy,
+        );
         if !grid::has(&self.saved, "Clock") {
             self.focus_from_clock = false;
         }
@@ -125,11 +140,6 @@ impl App {
                 components::Source::Audio => {
                     self.audio = V::Null;
                     self.due.remove("audio");
-                }
-                components::Source::Pad => {
-                    self.pad = V::Null;
-                    self.pad_filter = Default::default();
-                    self.due.remove("pad");
                 }
                 components::Source::Weather if grid::has(&self.state["o"], c.id) => {
                     self.w = Default::default();
@@ -220,13 +230,8 @@ impl App {
                 let text = match component.source {
                     components::Source::Audio => format!(
                         "{} {}",
-                        components::device_name(&self.p, &self.audio, false),
+                        components::device_name(&self.p, &self.audio),
                         label(&self.audio)
-                    ),
-                    components::Source::Pad => format!(
-                        "{} {}",
-                        components::device_name(&self.p, &self.pad, true),
-                        label(&self.pad)
                     ),
                     _ => continue,
                 };
@@ -240,4 +245,11 @@ impl App {
             self.window_title = window_title;
         }
     }
+}
+
+fn local_lists() -> impl Iterator<Item = &'static str> {
+    super::CATALOG
+        .iter()
+        .filter(|entry| entry.panel == super::PanelKind::LocalList)
+        .map(|entry| entry.id)
 }

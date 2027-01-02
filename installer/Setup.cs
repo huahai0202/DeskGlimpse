@@ -53,7 +53,7 @@ class Setup {
         removing=true;
         Get<StackPanel>("options").Visibility=Btn("remove").Visibility=Visibility.Collapsed;
         Get<TextBlock>("subtitle").Text="卸载 DeskGlimpse";
-        Status("将移除桌面程序和快捷方式，保留个人设置和备忘。已启用的后台功能将继续运行。");
+        Status("将移除桌面程序和快捷方式，保留个人设置和备忘。");
         Btn("go").Content="确认卸载";
     }
     async void Execute() {
@@ -61,7 +61,6 @@ class Setup {
         if(busy) return;
         busy=true;
         bool desktop=Box("desktop").IsChecked==true;
-        bool service=!removing && Box("battery").IsChecked==true && !Package.Service;
         string path=Folder.Text.Trim();
         var progress=Get<ProgressBar>("progress");
         progress.Visibility=Visibility.Visible;
@@ -76,11 +75,6 @@ class Setup {
             Get<StackPanel>("options").Visibility=Btn("remove").Visibility=Visibility.Collapsed;
             Get<TextBlock>("subtitle").Text=removing?"卸载完成":"安装完成";
             Btn("go").Content="完成";
-            if(service) {
-                Status("主程序已安装，正在启用手柄电量读取…");
-                int code=await Task.Run(()=>Package.InstallBattery());
-                if(code!=0) { Status(code==3010?"手柄电量读取将在重启电脑后生效。":"主程序已安装。未能启用手柄电量读取，返回码 "+code+"。"); return; }
-            }
             Status(removing?"个人配置和备忘已保留。":p.Folder);
             if(!removing && Box("launch").IsChecked==true) {
                 Process.Start(new ProcessStartInfo(p.App){WorkingDirectory=p.Folder});
@@ -116,9 +110,6 @@ class Setup {
             Box("desktop").IsChecked=File.Exists(p.Desktop);
             Btn("go").Content=File.Exists(p.App)&&FileVersionInfo.GetVersionInfo(p.App).FileVersion!=Package.Version?"更新版本":"修复安装";
             if(Array.IndexOf(args,"/uninstall")>=0) ConfirmRemove();
-        }
-        if(Package.Service) {
-            Get<Expander>("advanced").Visibility=Visibility.Collapsed;
         }
         Btn("browse").Click+=delegate { try{ Browse(); } catch(Exception e){ Status(e.Message); } };
         Btn("close").Click+=delegate { w.Close(); };

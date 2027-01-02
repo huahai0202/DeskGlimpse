@@ -1,4 +1,8 @@
-//! Invoke the Windows Snipping Tool's selection overlays; Windows owns capture and saving.
+//! Native screenshot editor and Windows Snipping Tool shortcuts.
+mod editor;
+mod output;
+pub use editor::Shots;
+pub(crate) use output::{cleanup, drag_png, expire, png};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 fn keys(video: bool) -> [INPUT; 6] {
     let key = if video { VK_R } else { VK_S };

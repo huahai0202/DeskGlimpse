@@ -86,7 +86,7 @@ mod tests {
         for e in std::fs::read_dir("assets").unwrap() {
             let path = e.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap();
-            if !name.ends_with(".png") || matches!(name, "audio.png" | "pad.png") {
+            if !name.ends_with(".png") || matches!(name, "audio.png") {
                 continue;
             }
             let original = image::open(&path).unwrap().into_rgba8();

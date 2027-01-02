@@ -52,6 +52,24 @@ fn bar(c: &Canvas, x: f32, y: f32, w: f32, f: f32, color: u32) {
     }
 }
 
+fn time_action(tint: u32) -> impl Fn(&mut Canvas, Box4, &str, &str, bool) {
+    move |c: &mut Canvas, b: Box4, key: &str, label: &str, selected: bool| {
+        let hover = inside(b, c.mouse);
+        if hover {
+            c.fill(b, 7., 0x14ffffff);
+        }
+        c.text(
+            b,
+            label,
+            13.,
+            if selected || hover { tint } else { MUTED },
+            selected,
+            0,
+        );
+        c.hit(b, key);
+    }
+}
+
 impl Tools {
     pub(super) fn draw_clock_panel(&self, c: &mut Canvas, p: &V) {
         for (i, (key, title)) in [
@@ -138,30 +156,48 @@ impl Tools {
         let round = v["round"].as_u64().unwrap_or(1);
         let progress = v["progress"].as_f64().unwrap_or(0.) as f32;
         let editable = v["editable"] == true;
-        c.boxed([17., 56., 340., 146.], 17., 0x760b1625, LINE);
-        c.fill([33., 74., 7., 7.], 3.5, tint);
-        c.text(
-            [47., 65., 160., 25.],
-            &format!("{} · {}", s(&v["title"]), s(&v["status"])),
-            13.,
-            tint,
-            true,
-            -1,
-        );
-        c.text(
-            [199., 65., 141., 25.],
-            &format!("{} 轮  ·  {} 分钟", v["completed"], v["minutes"]),
-            12.,
-            MUTED,
-            false,
-            1,
-        );
-        if editable {
-            pill(c, [32., 103., 43., 40.], "focus:less", "−1", tint, false);
-            pill(c, [299., 103., 43., 40.], "focus:more", "+1", tint, false);
-            c.hit([76., 93., 222., 60.], "focus:more");
+        let action = time_action(tint);
+        let idle = v["quick"] == true;
+        if !idle {
+            c.fill([20., 64., 6., 6.], 3., tint);
+            c.text(
+                [34., 54., 160., 26.],
+                &format!("{} · {}", s(&v["title"]), s(&v["status"])),
+                12.,
+                tint,
+                true,
+                -1,
+            );
         }
-        c.text([76., 86., 222., 70.], s(&v["text"]), 49., WHITE, true, 0);
+        let show_stats = !idle || v["completed"].as_u64().unwrap_or(0) > 0;
+        if show_stats {
+            c.text(
+                if idle {
+                    [19., 54., 336., 26.]
+                } else {
+                    [193., 54., 161., 26.]
+                },
+                &format!("{} 轮  ·  {} 分钟", v["completed"], v["minutes"]),
+                12.,
+                MUTED,
+                false,
+                if idle { 0 } else { 1 },
+            );
+        }
+        let shift = if show_stats { 0. } else { 12. };
+        if editable {
+            action(c, [19., 96. - shift, 48., 39.], "focus:less", "−1", false);
+            action(c, [307., 96. - shift, 48., 39.], "focus:more", "+1", false);
+            c.hit([68., 82. - shift, 238., 65.], "focus:more");
+        }
+        c.text(
+            [68., 78. - shift, 238., 73.],
+            s(&v["text"]),
+            52.,
+            WHITE,
+            true,
+            0,
+        );
         let next = format!(
             "{}  ·  {}",
             s(&v["next"]),
@@ -171,69 +207,69 @@ impl Tools {
                 "手动开始"
             }
         );
-        c.text([27., 150., 320., 24.], &next, 12., MUTED, false, 0);
+        c.text(
+            [17., 148. - shift * 0.5, 340., 22.],
+            &next,
+            12.,
+            MUTED,
+            false,
+            0,
+        );
         for i in 0..4 {
-            let x = 33. + 79. * i as f32;
+            let x = 19. + 86. * i as f32;
             let f = if i + 1 < round || rest && i + 1 == round {
                 1.
             } else if i + 1 == round {
-                progress
+                progress.clamp(0., 1.)
             } else {
                 0.
             };
-            bar(c, x, 182., 71., f, tint);
-            if i + 1 == round && !rest {
-                c.fill([x + 65. * f, 180., 9., 9.], 4.5, tint);
+            c.fill([x, 181., 78., 3.], 1.5, 0x2bffffff);
+            if f > 0. || i + 1 == round {
+                c.fill([x, 181., (78. * f).max(4.), 3.], 1.5, tint);
             }
         }
         if v["quick"] == true {
             for (i, n) in [15, 25, 50].iter().enumerate() {
-                let label = ["短时", "标准", "深度"][i];
-                pill(
+                let x = 17. + 114. * i as f32;
+                if i > 0 {
+                    c.fill([x - 1., 206., 1., 12.], 0., LINE);
+                }
+                action(
                     c,
-                    [17. + 115. * i as f32, 215., 110., 36.],
+                    [x + 3., 194., 106., 36.],
                     &format!("focus:quick:{n}"),
-                    &format!("{label}  {n} 分"),
-                    tint,
-                    false,
+                    &format!("{n} 分钟"),
+                    s(&v["text"]) == format!("{n}:00"),
                 );
             }
         } else {
-            if v["canExtend"] == true {
-                pill(
-                    c,
-                    [17., 215., 165., 36.],
-                    "focus:extend",
-                    "+5 分钟",
-                    tint,
-                    false,
-                );
+            let extend = v["canExtend"] == true;
+            if extend {
+                action(c, [17., 194., 165., 36.], "focus:extend", "+5 分钟", false);
+                c.fill([187., 206., 1., 12.], 0., LINE);
             }
-            pill(
+            action(
                 c,
-                [192., 215., 165., 36.],
+                if extend {
+                    [192., 194., 165., 36.]
+                } else {
+                    [17., 194., 340., 36.]
+                },
                 "focus:skip",
                 if rest { "跳过休息" } else { "提前休息" },
-                tint,
                 false,
             );
         }
         pill(
             c,
-            [17., 264., 235., 48.],
+            [17., 241., 250., 43.],
             "focus:focus",
             &format!("{}{}", s(&v["sub"]), if rest { "休息" } else { "专注" }),
             tint,
             true,
         );
-        pill(
-            c,
-            [262., 264., 95., 48.],
-            "focus:reset",
-            "重置",
-            MUTED,
-            false,
-        );
+        action(c, [275., 241., 82., 43.], "focus:reset", "重置", false);
     }
 
     pub fn input_digit(&mut self, n: u64) {
@@ -264,129 +300,140 @@ impl Tools {
         let running = t.start.is_some();
         let sec = t.seconds(Instant::now());
         let idle = !t.watch && !running && t.elapsed.is_zero();
-        c.fill([17., 55., 340., 36.], 10., 0x77091320);
-        for (i, (cmd, label)) in [("count", "倒计时"), ("watch", "秒表")].iter().enumerate() {
-            let b = [20. + i as f32 * 168., 58., 166., 30.];
-            let selected = t.watch == (i == 1);
-            if selected {
-                c.fill(b, 8., 0x394caefb);
+        let action = time_action(ACC);
+        for (i, (cmd, label)) in [("count", "倒计时"), ("watch", "秒表")]
+            .into_iter()
+            .enumerate()
+        {
+            let x = 17. + i as f32 * 76.;
+            let b = [x, 49., 70., 31.];
+            let active = t.watch == (i == 1);
+            if active {
+                c.fill([x + 21., 79., 28., 2.5], 1.25, ACC);
             }
-            c.text(b, label, 14., if selected { ACC } else { MUTED }, true, 0);
             if !running {
-                c.hit(b, *cmd);
+                action(c, b, cmd, label, active);
+            } else {
+                c.text(
+                    b,
+                    label,
+                    13.,
+                    if active { ACC } else { 0x87d0d9e4 },
+                    active,
+                    0,
+                );
             }
         }
+        let status = if !running && t.elapsed.is_zero() {
+            "待开始"
+        } else {
+            t.status()
+        };
+        c.text(
+            [177., 49., 178., 31.],
+            status,
+            12.,
+            if running {
+                ACC
+            } else if t.done() {
+                MINT
+            } else {
+                MUTED
+            },
+            false,
+            1,
+        );
         if idle {
             for (i, (cmd, label, unit)) in [
                 ("hour", "时", 3600),
                 ("minute", "分", 60),
                 ("second", "秒", 1),
             ]
-            .iter()
+            .into_iter()
             .enumerate()
             {
-                let x = 17. + i as f32 * 116.;
-                let b = [x, 103., 108., 82.];
+                let x = 28. + i as f32 * 111.;
+                let digits = [x, 86., 96., 61.];
                 let selected = self.timer_field == Some(i);
-                c.boxed(
-                    b,
-                    13.,
-                    if selected { 0x42226799 } else { 0x80091727 },
-                    if selected { ACC } else { LINE },
-                );
+                if i > 0 {
+                    for y in [107., 124.] {
+                        c.fill([x - 10., y, 5., 5.], 2.5, MUTED);
+                    }
+                }
                 c.text(
-                    [x, 103., 108., 51.],
+                    digits,
                     &format!("{:02}", sec / unit % 60),
-                    36.,
-                    WHITE,
+                    45.,
+                    if selected || inside(digits, c.mouse) {
+                        ACC
+                    } else {
+                        WHITE
+                    },
                     true,
                     0,
                 );
-                c.hit([x, 103., 108., 49.], *cmd);
-                c.text([x + 35., 152., 38., 28.], label, 12., MUTED, false, 0);
-                for (j, sign) in [-1i64, 1].iter().enumerate() {
-                    let b = [x + 5. + j as f32 * 65., 151., 33., 28.];
-                    c.fill(
+                c.hit(digits, cmd);
+                if selected {
+                    c.fill([x + 20., 144., 56., 2.], 1., ACC);
+                }
+                c.text([x + 32., 148., 32., 28.], label, 12., MUTED, false, 0);
+                c.hit([x + 32., 148., 32., 28.], cmd);
+                for (j, sign) in [-1i64, 1].into_iter().enumerate() {
+                    let b = [x + j as f32 * 64., 148., 32., 28.];
+                    let hot = inside(b, c.mouse);
+                    if hot {
+                        c.fill(b, 7., 0x16ffffff);
+                    }
+                    c.text(
                         b,
-                        7.,
-                        if inside(b, c.mouse) {
-                            0x38ffffff
-                        } else {
-                            0x13ffffff
-                        },
+                        if j == 0 { "−" } else { "+" },
+                        17.,
+                        if hot { WHITE } else { ACC },
+                        false,
+                        0,
                     );
-                    c.text(b, if j == 0 { "−" } else { "+" }, 17., ACC, true, 0);
-                    c.hit(b, format!("delta:{}", sign * (*unit as i64)));
+                    c.hit(b, format!("delta:{}", sign * unit as i64));
                 }
             }
-            c.text(
-                [17., 187., 340., 24.],
-                if self.timer_field.is_some() {
-                    "输入两位数字自动跳转 · 回车开始"
-                } else {
-                    "点数字输入或滚轮调整 · 下方一键启动"
-                },
-                12.,
-                MUTED,
-                false,
-                0,
-            );
-            for (j, n) in [1, 3, 5, 10, 15, 30].iter().enumerate() {
-                pill(
+            c.fill([19., 184., 336., 1.], 0., LINE);
+            for (i, n) in [1, 3, 5, 10, 15, 30].into_iter().enumerate() {
+                action(
                     c,
-                    [17. + j as f32 * 57.5, 215., 52.5, 36.],
+                    [17. + i as f32 * 57., 194., 55., 36.],
                     &format!("quick:{n}"),
                     &format!("{n}分"),
-                    ACC,
-                    false,
+                    sec == n * 60,
                 );
             }
         } else {
-            c.boxed([17., 104., 340., 98.], 15., 0x80091727, LINE);
             c.text(
-                [23., 110., 328., 55.],
+                [17., 87., 340., 65.],
                 &Timer::format(sec),
-                42.,
+                44.,
                 WHITE,
                 true,
                 0,
             );
-            let status = if t.watch {
-                t.status().into()
-            } else {
-                format!("{}   ·   总计 {}", t.status(), Timer::format(t.duration))
-            };
-            c.text([25., 163., 324., 23.], &status, 13., ACC, false, 0);
-            if !t.watch {
-                bar(c, 32., 190., 310., 1. - sec as f32 / t.duration as f32, ACC);
-                if !t.done() && t.duration <= 86339 {
-                    pill(c, [17., 215., 340., 36.], "extend", "+1 分钟", ACC, false);
-                }
-                if t.done() {
-                    c.text(
-                        [17., 213., 340., 38.],
-                        "计时结束 · 重置可修改时长",
-                        13.,
-                        MINT,
-                        true,
-                        0,
-                    );
-                }
-            } else {
-                if running {
-                    pill(c, [274., 215., 83., 36.], "lap", "记圈", ACC, false);
-                }
+            if t.watch {
+                let n = t.laps.len();
+                let summary = if n == 0 {
+                    "开始后可记录每圈用时".into()
+                } else {
+                    format!("已记录 {n} 圈")
+                };
+                c.text([17., 151., 340., 25.], &summary, 12., MUTED, false, 0);
+                c.fill([19., 184., 336., 1.], 0., LINE);
                 let i = t.lap_index;
                 if let Some(&end) = t.laps.get(i) {
                     let lap = if i == 0 { end } else { end - t.laps[i - 1] };
                     if i > 0 {
-                        button(c, [17., 215., 30., 36.], "older", "‹", false);
+                        action(c, [17., 194., 30., 36.], "older", "‹", false);
                     }
-                    if i + 1 < t.laps.len() {
-                        button(c, [235., 215., 30., 36.], "newer", "›", false);
+                    if i + 1 < n {
+                        action(c, [235., 194., 30., 36.], "newer", "›", false);
                     }
                     c.text(
-                        [48., 215., 186., 36.],
+                        [47., 194., 188., 36.],
                         &format!(
                             "第 {} 圈  {}.{:02}",
                             i + 1,
@@ -398,15 +445,54 @@ impl Tools {
                         true,
                         0,
                     );
+                } else if running {
+                    c.text([19., 194., 236., 36.], "第 1 圈", 13., WHITE, true, -1);
                 } else {
                     c.text(
-                        [17., 215., 245., 36.],
-                        "开始后可记录每圈用时",
+                        [17., 194., 340., 36.],
+                        "记圈精确到百分之一秒",
                         12.,
                         MUTED,
                         false,
                         0,
                     );
+                }
+                if running {
+                    action(c, [274., 194., 83., 36.], "lap", "记圈", true);
+                }
+            } else {
+                let progress = 1. - sec as f32 / t.duration as f32;
+                c.text(
+                    [17., 151., 340., 25.],
+                    &format!(
+                        "总计 {}    ·    {:.0}%",
+                        Timer::format(t.duration),
+                        progress * 100.
+                    ),
+                    12.,
+                    MUTED,
+                    false,
+                    0,
+                );
+                bar(
+                    c,
+                    19.,
+                    181.,
+                    336.,
+                    progress,
+                    if t.done() { MINT } else { ACC },
+                );
+                if t.done() {
+                    c.text(
+                        [17., 194., 340., 36.],
+                        "计时结束 · 重置可修改时长",
+                        13.,
+                        MINT,
+                        true,
+                        0,
+                    );
+                } else if t.duration <= 86339 {
+                    action(c, [122., 194., 130., 36.], "extend", "+1 分钟", true);
                 }
             }
         }
@@ -421,7 +507,7 @@ impl Tools {
         } else {
             "开始倒计时"
         };
-        pill(c, [17., 264., 235., 48.], "toggle", label, ACC, true);
-        pill(c, [262., 264., 95., 48.], "reset", "重置", MUTED, false);
+        pill(c, [17., 241., 250., 43.], "toggle", label, ACC, true);
+        action(c, [275., 241., 82., 43.], "reset", "重置", false);
     }
 }

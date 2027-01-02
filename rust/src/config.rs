@@ -31,6 +31,24 @@ fn usable(name: &str, b: &[u8]) -> bool {
     if name == "OptionsV4" {
         if let Some(grid) = data.get_mut("Grid") {
             crate::grid::merge_sound(grid);
+            // Validate known legacy backups without accepting arbitrary unknown IDs.
+            let legacy = grid["sets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(std::iter::once(&grid["previous"]))
+                .filter(|items| !items.is_null())
+                .all(|items| {
+                    items.as_array().is_some_and(|rows| {
+                        !rows.is_empty()
+                            && rows.iter().all(|id| {
+                                id == "Pad" || !crate::grid::name(crate::ui::s(id)).is_empty()
+                            })
+                    })
+                });
+            if legacy {
+                crate::grid::migrate(grid);
+            }
         }
         if b.len() > 65536 || !crate::grid::valid(&data["Grid"]) || !crate::grid::active(&data) {
             return false;
@@ -118,7 +136,7 @@ fn recover_missing(k: &RegKey, dir: &std::path::Path) {
     }
 }
 pub fn defaults() -> V {
-    json!({"Grid":crate::grid::defaults(),"City":"宣州","Font":"Segoe UI","Tone":"浅色","Theme":0,"Lat":30.94658,"Lon":118.7495,"Motion":true,"PageEffect":0,"Speed":100,"Transparency":18,"CalendarTransparency":18,"Radius":19,"Startup":false,"Lyrics":false,"TwoLines":false,"MusicDir":"","OnlineLyrics":false,"AudioName":"","PadName":"","Alerts":true,"Daily":true,"MicTap":true,"WeekdaysOnly":false,"FocusAuto":false,"FocusLong":true,"FocusSound":true,"SitSound":true,"AnnualEvent":false,"ExtraDays":[],"ClipType":0,"LightStep":5,"Clock12":false,"ClockSeconds":false,"ClockNumeric":false,"MemoDone":true,"MemoPast":true,"MemoOldest":false,"NetGraph":true,"NetBits":false,"NetWifi":true,"PerfCpu":true,"PerfGpu":true,"PerfMemory":true,"SpectrumMirror":false,"SpectrumTitle":false,"UptimeCompact":false,"TempF":false,"YearDetail":true,"YearBar":true,"CodexPrivate":false,"RecordFirst":false,"HotspotShortcut":true,"ShowEventDate":true,"ShowRestDate":true,"ClipRows":6,"VolumeStep":5,"TimerMinutes":5,"PingSeconds":10,"MemoRows":5,"Scale":100,"Gap":36,"RowGap":16,"HeadSeconds":15,"PadSeconds":5,"WeatherMinutes":15,"Threshold":60,"Warnings":true,"PriorityPulse":true,"Cooling":true,"RainChart":true,"CoolingDegrees":5,"ApiHost":null,"ProtectedKey":null,"Screen":"","Anchor":"右上","OffsetX":0,"OffsetY":0,"LockPosition":false,"Snap":true,"Eco":false,"ShowMode":true})
+    json!({"Grid":crate::grid::defaults(),"City":"宣州","Font":"Segoe UI","Tone":"浅色","Theme":0,"Lat":30.94658,"Lon":118.7495,"Motion":true,"PageEffect":0,"Speed":100,"Transparency":18,"CalendarTransparency":18,"Radius":19,"Startup":false,"Lyrics":false,"TwoLines":false,"MusicDir":"","OnlineLyrics":false,"AudioName":"","Alerts":true,"Daily":true,"MicTap":true,"WeekdaysOnly":false,"FocusAuto":false,"FocusLong":true,"FocusSound":true,"SitSound":true,"AnnualEvent":false,"ExtraDays":[],"ClipType":0,"LightStep":5,"Clock12":false,"ClockSeconds":false,"ClockNumeric":false,"MemoDone":true,"MemoPast":true,"MemoOldest":false,"NetGraph":true,"NetBits":false,"NetWifi":true,"PerfCpu":true,"PerfGpu":true,"PerfMemory":true,"SpectrumMirror":false,"SpectrumTitle":false,"UptimeCompact":false,"TempF":false,"YearDetail":true,"YearBar":true,"CodexPrivate":false,"RecordFirst":false,"HotspotShortcut":true,"ShowEventDate":true,"ShowRestDate":true,"ClipRows":6,"LauncherColumns":0,"VolumeStep":5,"TimerMinutes":5,"PingSeconds":10,"MemoRows":5,"Scale":100,"Gap":36,"RowGap":16,"HeadSeconds":15,"WeatherMinutes":15,"Threshold":60,"Warnings":true,"PriorityPulse":true,"Cooling":true,"RainChart":true,"CoolingDegrees":5,"ApiHost":null,"ProtectedKey":null,"Screen":"","Anchor":"右上","OffsetX":0,"OffsetY":0,"LockPosition":false,"Snap":true,"Eco":false})
 }
 pub fn coords(p: &V) -> String {
     format!(
@@ -137,22 +155,22 @@ pub fn valid(p: &V) -> Res<()> {
     for (k, lo, hi) in [
         ("Theme", 0, crate::paint::THEMES.len() as i64 - 1),
         ("LightStep", 1, 20),
-        ("ClipType", 0, 2),
+        ("ClipType", 0, 3),
         ("ClipRows", 1, 8),
+        ("LauncherColumns", 0, 6),
         ("VolumeStep", 1, 20),
         ("TimerMinutes", 1, 99),
         ("PingSeconds", 5, 120),
         ("MemoRows", 1, crate::calendar::MAX_ROWS),
         ("Scale", 70, 160),
         ("Speed", 50, 200),
-        ("PageEffect",0,crate::grid::PAGE_EFFECTS.len() as i64-1),
+        ("PageEffect", 0, crate::grid::PAGE_EFFECTS.len() as i64 - 1),
         ("Radius", 0, 30),
         ("Transparency", 0, 75),
         ("CalendarTransparency", 0, 75),
         ("Gap", 12, 80),
         ("RowGap", 8, 40),
         ("HeadSeconds", 5, 300),
-        ("PadSeconds", 3, 120),
         ("WeatherMinutes", 5, 30),
         ("Threshold", 10, 100),
         ("CoolingDegrees", 1, 20),
@@ -325,8 +343,10 @@ pub fn save(p: &V) -> Res<()> {
     if let Some(h) = p["ApiHost"].as_str() {
         stored["ApiHost"] = json!(format!("dpapi:{}", crypt(h, "", true)?));
     }
-    let bytes=serde_json::to_vec(&stored).unwrap();
-    if bytes.len()>65536 {return Err("设置已超过容量，请减少倒数日或缩短事件名");}
+    let bytes = serde_json::to_vec(&stored).unwrap();
+    if bytes.len() > 65536 {
+        return Err("设置已超过容量，请减少倒数日或缩短事件名");
+    }
     binary("OptionsV4", bytes).map_err(|_| "无法保存设置")
 }
 // Apply the showcase layout only on first launch. Older profiles inherit
@@ -337,12 +357,12 @@ fn first_run() -> V {
     #[rustfmt::skip]
     let order = json!([
         "Clock", "Weather", "net", "days", "RecentMemos", "holiday", "Media", "spectrum",
-        "Audio", "Pad", "hotspot", "perf", "sit", "timer", "clipboard", "year", "uptime", "temp", "codex",
+        "Audio", "hotspot", "perf", "sit", "timer", "clipboard", "year", "uptime", "temp", "codex",
         "capture", "disk", "volume", "focus", "ping", "work", "power", "brightness"
     ]);
     p["Grid"]["sets"][0] = order;
     p["Grid"]["single"][0] = json!(true);
-    p["Grid"]["breaks"] = json!([8, 19]);
+    p["Grid"]["breaks"] = json!([8, 18]);
     p["Grid"]["style"][0] = json!({
         "Audio":{"bgColor":4,"bgOpacity":0,"color":4},
         "Clock":{"bgColor":0,"bgOpacity":0,"color":4,"size":2},
@@ -366,18 +386,19 @@ fn first_run() -> V {
 }
 
 #[test]
-fn first_run_layout_is_valid_and_complete() {
+fn first_run_layout_preserves_existing_pages() {
     let mut p = first_run();
     crate::grid::unify(&mut p);
     assert!(valid(&p).is_ok());
     assert!(crate::grid::valid(&p["Grid"]));
     assert!(crate::grid::single_row(&p, 344.));
-    assert_eq!(crate::grid::breaks(&p), Some(vec![8, 19]));
+    assert_eq!(crate::grid::breaks(&p), Some(vec![8, 18]));
     let ids = crate::grid::ids(&p);
-    assert_eq!(ids.len(), crate::components::CATALOG.len());
-    for component in crate::components::CATALOG {
-        assert!(ids.iter().any(|id| id == component.id));
-    }
+    assert_eq!(ids.len(), 26);
+    assert!(
+        ids.iter()
+            .all(|id| crate::components::get(id.as_str().unwrap()).is_some())
+    );
     assert_eq!(p["Grid"]["args"], json!({}));
 }
 
@@ -482,6 +503,14 @@ pub fn commit(old: &V, new: &V) -> Res<()> {
 mod tests {
     use super::*;
     #[test]
+    fn backup_accepts_retired_controller_but_not_unknown_widgets() {
+        let mut p = defaults();
+        p["Grid"]["sets"][0] = json!(["Clock", "Pad"]);
+        assert!(usable("OptionsV4", &serde_json::to_vec(&p).unwrap()));
+        p["Grid"]["sets"][0] = json!(["Clock", "unknown"]);
+        assert!(!usable("OptionsV4", &serde_json::to_vec(&p).unwrap()));
+    }
+    #[test]
     fn recovery_uses_valid_backups_without_replacing_newer_edits() {
         let tag = format!("DeskGlimpseRecoveryTest{}", std::process::id());
         let dir = std::env::temp_dir().join(&tag);
@@ -542,17 +571,11 @@ mod tests {
     #[test]
     fn device_labels() {
         let p = defaults();
-        let renamed = draft(
-            &p,
-            &json!({"options":{"PadName":"我的手柄","AudioName":"TWS"}}),
-            false,
-        )
-        .unwrap();
-        assert_eq!(renamed["PadName"], "我的手柄");
+        let renamed = draft(&p, &json!({"options":{"AudioName":"TWS"}}), false).unwrap();
         assert_eq!(renamed["AudioName"], "TWS");
-        let reset = draft(&renamed, &json!({"options":{"PadName":""}}), false).unwrap();
-        assert_eq!(reset["PadName"], "");
-        assert_eq!(reset["AudioName"], "TWS");
+        let reset = draft(&renamed, &json!({"options":{"AudioName":""}}), false).unwrap();
+        assert_eq!(reset["AudioName"], "");
+        assert_eq!(renamed["AudioName"], "TWS");
     }
     #[test]
     fn draft_isolation() {

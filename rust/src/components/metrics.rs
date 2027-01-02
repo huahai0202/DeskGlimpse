@@ -17,10 +17,9 @@ pub(super) fn draw(
     }: super::View,
 ) {
     let wide = crate::grid::single_row(&d["o"], w);
-    let inline = wide && matches!(id, "uptime" | "temp" | "hotspot");
-    let ty = if inline { 7. } else { 0. };
+    let full_hit = wide && matches!(id, "uptime" | "temp" | "hotspot");
     c.hit(
-        [0., 0., w, if inline { h } else { 22. }],
+        [0., 0., w, if full_hit { h } else { 22. }],
         format!("expand:{id}"),
     );
     let v = &d["samples"][id];
@@ -62,7 +61,7 @@ pub(super) fn draw(
             c,
             id,
             0.,
-            ty,
+            0.,
             22.,
             if fg == INK || style(p, id, "color") != 0 {
                 accent
@@ -70,12 +69,12 @@ pub(super) fn draw(
                 0
             },
         );
-        let width = w - if id == "net" && p["NetWifi"] != false {
+        let width = w - if !wide && id == "net" && p["NetWifi"] != false {
             80.
         } else {
             30.
         };
-        c.song_text([29., ty, width, 22.], title, 13., accent, true);
+        c.song_text([29., 0., width, 22.], title, 13., accent, true);
     };
     if matches!(id, "holiday" | "days") {
         c.hit(
@@ -91,18 +90,21 @@ pub(super) fn draw(
         header(c, name(id));
         let label = v["text"].as_str().unwrap_or("读取中");
         let on = v["on"].as_bool();
+        let shortcut = if wide { 76. } else { 48. };
         let edge = w - if p["HotspotShortcut"] == false {
             0.
         } else {
-            49.
+            shortcut
         };
         let available = if on.is_some() { edge - 52. } else { edge - 5. };
-        let y = if wide { 2. } else { 25. };
-        if wide {
-            c.text([90., y, available - 95., 32.], label, 12., fg, true, 1);
-        } else {
-            c.song_text([0., y, available, 32.], label, 12., fg, true);
-        }
+        let y = 25.;
+        c.song_text(
+            [0., y, available, 32.],
+            label,
+            if wide { 14. } else { 12. },
+            fg,
+            true,
+        );
         if let Some(enabled) = on {
             let x = edge - 47.;
             c.fill(
@@ -125,22 +127,18 @@ pub(super) fn draw(
             );
         }
         if p["HotspotShortcut"] != false {
-            action(c, [edge, y, 48., 32.], "hotspot_settings", "系统");
+            action(
+                c,
+                [edge, y, shortcut, 32.],
+                "hotspot_settings",
+                if wide { "热点设置" } else { "系统" },
+            );
         }
         return;
     }
     if v.is_null() {
         header(c, name(id));
-        c.fill(
-            [
-                if inline { w * 0.55 } else { 1. },
-                if inline { 16. } else { 32. },
-                w * 0.45,
-                5.,
-            ],
-            2.5,
-            (fg & 0xffffff) | 0x36_000000,
-        );
+        c.fill([1., 32., w * 0.45, 5.], 2.5, (fg & 0xffffff) | 0x36_000000);
         return;
     }
     if id == "spectrum" && v.is_array() {
@@ -183,15 +181,50 @@ pub(super) fn draw(
         }
     };
     match id {
-        "temp" | "uptime" if wide => {
-            let mut label = value.to_string();
-            if id == "uptime" && p["UptimeCompact"] == true {
-                label = label.replace(" 小时 ", "h  ").replace(" 分", "m");
+        "uptime" if wide => {
+            let label = if p["UptimeCompact"] == true {
+                value.replace(" 小时 ", "h  ").replace(" 分", "m")
+            } else {
+                value.to_owned()
+            };
+            let boot = data("sub");
+            let right = c.label_width(boot, 11.5) + 5.;
+            if !boot.is_empty() && c.label_width(&label, 15.) + right + 18. < w {
+                c.text([0., 25., w - right - 8., 29.], &label, 15., fg, true, -1);
+                c.text([w - right, 25., right, 29.], boot, 11.5, muted, false, 1);
+            } else {
+                c.song_text([0., 25., w, 29.], &label, 15., fg, true);
             }
-            if id == "temp" && p["TempF"] == true {
-                label = fahrenheit(value);
+        }
+        "temp" if wide => {
+            let label = if p["TempF"] == true {
+                fahrenheit(value)
+            } else {
+                value.to_owned()
+            };
+            let mut parts = label.split("   ");
+            let n = parts.clone().count();
+            if n == 1 || n as f32 * 92. > w {
+                let source = if n == 1 { data("sub") } else { "" };
+                let right = if source.is_empty() {
+                    0.
+                } else {
+                    c.label_width(source, 11.5) + 8.
+                };
+                c.song_text([0., 25., w - right, 29.], &label, 15., fg, true);
+                if right > 0. {
+                    c.text([w - right, 25., right, 29.], source, 11.5, muted, false, 1);
+                }
+            } else {
+                let width = w / n as f32;
+                for (i, part) in parts.by_ref().enumerate() {
+                    let x = i as f32 * width;
+                    if i > 0 {
+                        c.fill([x, 32., 1., 15.], 0., (fg & 0xffffff) | 0x45000000);
+                    }
+                    c.text([x, 25., width, 29.], part, 14., fg, true, 0);
+                }
             }
-            c.text([96., 0., w - 97., h], &label, 15., fg, true, 1);
         }
         "disk" | "ping" | "work" | "sit" | "year" if wide => {
             let detail = if id == "year" && p["YearDetail"] == false {
@@ -315,9 +348,14 @@ pub(super) fn draw(
                 accent
             };
             let round = v["round"].as_u64().unwrap_or(1);
+            let (dots_x, dots_y) = if wide {
+                (94. + (w - 162. - 45.) * 0.5, 48.)
+            } else {
+                (w - 46., 9.)
+            };
             for i in 0..4 {
                 c.fill(
-                    [w - 46. + 12. * i as f32, 9., 9., 4.],
+                    [dots_x + 12. * i as f32, dots_y, 9., 4.],
                     2.,
                     if i < round {
                         tint
@@ -329,7 +367,7 @@ pub(super) fn draw(
             if wide {
                 c.text([0., 22., 92., 36.], value, 25., fg, true, -1);
                 c.text(
-                    [94., 22., w - 162., 36.],
+                    [94., 22., w - 162., 23.],
                     data("next"),
                     11.,
                     muted,
@@ -352,21 +390,26 @@ pub(super) fn draw(
             c.hit([0., 22., w, h - 22.], format!("component:{id}:{id}"))
         }
         "net" => {
-            if p["NetWifi"] != false {
-                action(c, [w - 46., 0., 46., 22.], "wifi", "Wi-Fi");
-            }
             let y = if p["NetGraph"] == false { 32. } else { 24. };
-            if p["NetBits"] == true && v["down"].is_number() {
-                let rate = |key: &str| v[key].as_f64().unwrap_or(0.) * 8e-6;
-                line(
+            let wifi = p["NetWifi"] != false;
+            if wifi {
+                action(
                     c,
-                    y,
-                    &format!("↓ {:.2}   ↑ {:.2} Mbps", rate("down"), rate("up")),
-                    13.,
+                    [w - 46., if wide { y } else { 0. }, 46., 22.],
+                    "wifi",
+                    "Wi-Fi",
                 );
-            } else {
-                line(c, y, value, 13.);
             }
+            let width = w - if wide && wifi { 56. } else { 2. };
+            let rates;
+            let label = if p["NetBits"] == true && v["down"].is_number() {
+                let rate = |key: &str| v[key].as_f64().unwrap_or(0.) * 8e-6;
+                rates = format!("↓ {:.2}   ↑ {:.2} Mbps", rate("down"), rate("up"));
+                &rates
+            } else {
+                value
+            };
+            c.song_text([1., y, width, 23.], label, 13., fg, true);
             if p["NetGraph"] == false {
                 return;
             }
@@ -463,30 +506,21 @@ pub(super) fn draw(
                 if count == 0 {
                     return;
                 }
-                if p["PerfMemory"] != false {
-                    c.text(
-                        [112., 0., w - 112., 22.],
-                        free.trim(),
-                        11.5,
-                        muted,
-                        false,
-                        1,
-                    );
-                }
                 let pitch = (w + 14.) / count as f32;
                 for (i, (label, raw, _)) in stats.into_iter().filter(|s| s.2).enumerate() {
                     let x = i as f32 * pitch;
                     let width = pitch - 14.;
                     let value = raw.split_whitespace().last().unwrap_or("—");
-                    c.text([x, 27., width * 0.44, 25.], label, 12., muted, true, -1);
-                    c.text(
-                        [x + width * 0.44, 27., width * 0.56, 25.],
-                        value,
-                        16.,
-                        fg,
-                        true,
-                        1,
-                    );
+                    let heading = if label == "内存" && !free.trim().is_empty() {
+                        format!(
+                            "内存 · {}",
+                            free.trim().replace(" GB", "G").replace(" 可用", "可用")
+                        )
+                    } else {
+                        label.to_owned()
+                    };
+                    c.text([x, 23., width, 16.], &heading, 11., muted, false, -1);
+                    c.text([x, 38., width, 20.], value, 15., fg, true, -1);
                     c.fill([x, 59., width, 5.], 2.5, (fg & 0xffffff) | 0x37000000);
                     if let Some(n) = value
                         .strip_suffix('%')

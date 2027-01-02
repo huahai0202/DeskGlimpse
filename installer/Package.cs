@@ -17,7 +17,6 @@ sealed class Package {
     public string Folder;
     public string App { get { return Path.Combine(Folder,"DeskGlimpse.exe"); } }
     public string Setup { get { return Path.Combine(Folder,"DeskGlimpseSetup.exe"); } }
-    public static bool Service { get { return Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\DeskGlimpseBattery","ImagePath",null)!=null; } }
     public static Stream Resource(string name) { return Assembly.GetExecutingAssembly().GetManifestResourceStream(name); }
     static string Link(Environment.SpecialFolder place) { return Path.Combine(Environment.GetFolderPath(place),"DeskGlimpse.lnk"); }
     public static bool Same(string a,string b) { return string.Equals(a,b,StringComparison.OrdinalIgnoreCase); }
@@ -94,16 +93,5 @@ sealed class Package {
         File.Delete(Setup);
         Registry.CurrentUser.DeleteSubKey(Key);
         if(Directory.Exists(Folder) && Directory.GetFileSystemEntries(Folder).Length==0) Directory.Delete(Folder);
-    }
-    public static int InstallBattery() {
-        var path=Path.Combine(Path.GetTempPath(),"DeskGlimpse-"+Guid.NewGuid()+".msi");
-        try {
-            using(var src=Resource("battery"))
-            using(var f=File.Open(path,FileMode.CreateNew,FileAccess.Write)) src.CopyTo(f);
-            using(var proc=Process.Start(Path.Combine(Environment.SystemDirectory,"msiexec.exe"),"/i "+Quote(path)+" /passive /norestart")) {
-                proc.WaitForExit();
-                return proc.ExitCode;
-            }
-        } finally { File.Delete(path); }
     }
 }

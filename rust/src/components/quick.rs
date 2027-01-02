@@ -64,10 +64,10 @@ pub fn link(id: &str) -> Option<(&'static str, &'static str)> {
         "net" => ("system:wifi", "选择 Wi-Fi 网络"),
         "hotspot" => ("system:hotspot", "热点名称、密码与频段"),
         "volume" | "spectrum" => ("system:sound", "系统声音与设备"),
-        "power" => ("power_settings","打开 Windows 电源和电池设置"),
+        "power" => ("power_settings", "打开 Windows 电源和电池设置"),
         "brightness" => ("system:display", "系统显示设置"),
         "clipboard" => ("system:clipboard", "系统剪贴板设置"),
-        "Audio" | "Pad" => ("system:bluetooth", "蓝牙与设备"),
+        "Audio" => ("system:bluetooth", "蓝牙与设备"),
         _ => return None,
     })
 }
@@ -76,7 +76,6 @@ pub fn number(id: &str) -> Option<(&'static str, &'static str, &'static str)> {
         "RecentMemos" => ("MemoRows", "最多显示", "条"),
         "clipboard" => ("ClipRows", "每页条数", "条"),
         "Audio" => ("HeadSeconds", "刷新间隔", "秒"),
-        "Pad" => ("PadSeconds", "刷新间隔", "秒"),
         "brightness" => ("LightStep", "调节步长", "%"),
         "volume" => ("VolumeStep", "调节步长", "%"),
         "timer" => ("TimerMinutes", "默认倒计时", "分"),

@@ -132,7 +132,7 @@ END"#
         let name = path.file_name().unwrap().to_str().unwrap();
         assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.'));
         let bytes = match name {
-            "audio.png" | "pad.png" => fs::read(&path).unwrap(),
+            "audio.png" => fs::read(&path).unwrap(),
             _ => atlas(&path),
         };
         fs::write(dir.join(format!("{name}.bin")), bytes).unwrap();

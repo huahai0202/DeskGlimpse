@@ -9,7 +9,6 @@ use chrono::{Datelike, Duration as Days, Local, NaiveDate, NaiveTime, Timelike};
 use std::{
     collections::HashMap,
     net::Ipv4Addr,
-    path::Path,
     sync::mpsc::{self, Sender},
     thread,
     time::{Duration, Instant},
@@ -375,41 +374,8 @@ fn disks(spec: &str) -> V {
     }
     json!(rows)
 }
-fn temperature() -> V {
-    use std::os::windows::process::CommandExt;
-    let Some(root) = std::env::var_os("SystemRoot") else {
-        return text("未检测到传感器");
-    };
-    let script = r#"$ErrorActionPreference='SilentlyContinue'
-$s=Get-CimInstance -Namespace root/LibreHardwareMonitor -ClassName Sensor -Filter "SensorType='Temperature'" -OperationTimeoutSec 3
-foreach($k in 'cpu','gpu'){
-$v=$s|Where-Object Identifier -Match $k|Measure-Object Value -Maximum
-if($null -ne $v.Maximum){Write-Output "$k $([int]$v.Maximum)"}
-elseif($k -eq 'gpu' -and (Test-Path "$env:SystemRoot\System32\nvidia-smi.exe")){& "$env:SystemRoot\System32\nvidia-smi.exe" --query-gpu=temperature.gpu --format=csv,noheader,nounits|ForEach-Object {"gpu $_"}}
-}"#;
-    let mut res = Vec::new();
-    if let Ok(out) = std::process::Command::new(
-        Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
-    )
-    .creation_flags(0x08000000)
-    .args(["-NoProfile", "-NonInteractive", "-Command", script])
-    .output()
-    {
-        for l in String::from_utf8_lossy(&out.stdout).lines() {
-            if let Some((k, n)) = l.split_once(' ')
-                && let Ok(v) = n.trim().parse::<f32>()
-                && matches!(k, "cpu" | "gpu")
-            {
-                res.push(format!("{} {v:.0}°C", k.to_uppercase()))
-            }
-        }
-    }
-    if res.is_empty() {
-        text("未检测到传感器")
-    } else {
-        text(res.join("   "))
-    }
-}
+mod temperature;
+use temperature::temperature;
 fn hhmm(t: u64) -> String {
     format!("{} 小时 {:02} 分", t / 3600, t / 60 % 60)
 }
@@ -457,6 +423,7 @@ pub(crate) fn preview_focus(spec: &str) -> V {
 #[derive(Default)]
 struct LocalData {
     sit_silent: bool,
+    screen_time: crate::components::extras::Usage,
     focus: Focus,
     power: power::Power,
     sitting: Option<Instant>,
@@ -504,7 +471,16 @@ impl LocalData {
                     .as_ref()
                     .map_or_else(|| text("计数器不可用"), Perf::sample)
             }
-            Sampler::Uptime => text(hhmm(unsafe { GetTickCount64() } / 1000)),
+            Sampler::Uptime => {
+                let elapsed = unsafe { GetTickCount64() };
+                let boot = t - Days::milliseconds(elapsed as i64);
+                let format = if boot.date_naive() == day {
+                    "今天 %H:%M 启动"
+                } else {
+                    "%m/%d %H:%M 启动"
+                };
+                json!({"text":hhmm(elapsed / 1000),"sub":boot.format(format).to_string()})
+            }
             Sampler::Days => countdown_day(spec, day),
             Sampler::Work => schedule(spec, t.time()),
             Sampler::Holiday => crate::calendar::next_rest(day).map_or_else(
@@ -533,6 +509,8 @@ impl LocalData {
                 );
                 json!({"text":format!("今年 {:.1}%",(y*1000.).floor()/10.),"sub":sub,"progress":y})
             }
+            Sampler::ScreenTime => self.screen_time.sample(),
+            Sampler::Language => crate::components::extras::language(cmd),
             Sampler::Volume => {
                 let mut output = sound::volume(false, if cmd == "mic" { "" } else { cmd })
                     .unwrap_or_else(|_| text("不可用"));
@@ -602,6 +580,9 @@ impl LocalData {
         if !keep("focus") {
             self.focus = Focus::default();
         }
+        if !keep("screenTime") {
+            self.screen_time = Default::default();
+        }
         if !keep("sit") {
             self.sitting = None;
             self.reminded = false;
@@ -617,6 +598,7 @@ impl LocalData {
 
 #[derive(Default)]
 pub struct Hub {
+    codex_visible: bool,
     tx: Option<Sender<Request>>,
     hidden: bool,
     pub values: V,
@@ -624,6 +606,12 @@ pub struct Hub {
     config: V,
 }
 impl Hub {
+    pub fn codex_visible(&mut self, visible: bool) {
+        if self.codex_visible != visible {
+            self.codex_visible = visible;
+            self.command(if visible { "quota:on" } else { "quota:off" });
+        }
+    }
     pub fn visibility(&mut self, visible: bool) {
         let hidden = !visible;
         if self.hidden != hidden {
@@ -666,6 +654,7 @@ impl Hub {
         {
             return;
         }
+        self.codex_visible = false;
         self.hidden = false;
         let (tx, rx) = mpsc::channel();
         self.tx = Some(tx);
@@ -688,12 +677,15 @@ fn run(mut p: V, proxy: Proxy, mut generation: u64, rx: mpsc::Receiver<Request>)
     let (tx, results) = mpsc::channel::<Job>();
     let mut due = HashMap::new();
     let mut pending = std::collections::HashSet::new();
+    let mut usb_request = None;
     let mut vals = json!({});
     let mut disk_rows = V::Null;
     let mut old = V::Null;
     let mut enabled: Vec<_> = crate::components::enabled(&p)
         .filter(|c| c.source.worker())
         .collect();
+    let mut codex = None;
+    let mut quota_visible = false;
     let mut hidden = false;
     let mut next = Instant::now();
     let mut audio_retry = next;
@@ -702,6 +694,8 @@ fn run(mut p: V, proxy: Proxy, mut generation: u64, rx: mpsc::Receiver<Request>)
     loop {
         let now = Instant::now();
         match command.as_str() {
+            "quota:on" => quota_visible = true,
+            "quota:off" => quota_visible = false,
             "hide" => {
                 hidden = true;
                 meter = None;
@@ -721,12 +715,16 @@ fn run(mut p: V, proxy: Proxy, mut generation: u64, rx: mpsc::Receiver<Request>)
             }
             pending.remove(key);
             if key == "codex" {
+                let interval = data["interval"].as_u64().unwrap_or(60);
                 vals[key] = data;
-                due.insert(key, now + Duration::from_secs(60));
+                due.insert(key, now + Duration::from_secs(interval));
                 continue;
             }
             if key == "hotspot" {
                 hotspot_due = now + Duration::from_secs(if data["error"] == true { 6 } else { 1 });
+            }
+            if key == "usb" && data["eject"].is_string() {
+                due.insert(key, now + Duration::from_secs(2));
             }
             if key == "disk" {
                 disk_rows = data;
@@ -743,7 +741,7 @@ fn run(mut p: V, proxy: Proxy, mut generation: u64, rx: mpsc::Receiver<Request>)
                 if hidden
                     && !matches!(
                         component.source,
-                        Source::Sample(Sampler::Sit | Sampler::Focus)
+                        Source::Sample(Sampler::Sit | Sampler::Focus | Sampler::ScreenTime)
                     )
                 {
                     continue;
@@ -753,15 +751,17 @@ fn run(mut p: V, proxy: Proxy, mut generation: u64, rx: mpsc::Receiver<Request>)
                     .filter(|(owner, _)| *owner == k)
                     .map_or("", |(_, op)| op);
                 if component.source == Source::Codex {
-                    if !pending.contains(k) {
-                        if action == "refresh" || due.get(k).is_none_or(|t| now >= *t) {
-                            pending.insert(k);
-                            vals[k]["busy"] = json!(true);
-                            let tx = tx.clone();
-                            thread::spawn(move || {
-                                let data = components::codex::request();
-                                let _ = tx.send((generation, k, data));
-                            });
+                    let manual = action == "refresh";
+                    if (manual || (quota_visible && due.get(k).is_none_or(|t| now >= *t)))
+                        && pending.insert(k)
+                    {
+                        vals[k]["busy"] = json!(true);
+                        let worker =
+                            codex.get_or_insert_with(|| components::codex::worker(tx.clone()));
+                        if worker.send((generation, manual)).is_err() {
+                            codex = None;
+                            pending.remove(k);
+                            vals[k]["busy"] = json!(false);
                         }
                     }
                     continue;
@@ -798,14 +798,29 @@ fn run(mut p: V, proxy: Proxy, mut generation: u64, rx: mpsc::Receiver<Request>)
                         interval
                     };
                     let key = k;
-                    if due.get(key).is_none_or(|t| now >= *t) && pending.insert(key) {
+                    if probe == Probe::Usb && action.starts_with("eject:") {
+                        usb_request = Some((now, action.to_owned()));
+                    }
+                    if (due.get(key).is_none_or(|t| now >= *t)
+                        || (probe == Probe::Usb && (!action.is_empty() || usb_request.is_some())))
+                        && pending.insert(key)
+                    {
                         due.insert(key, now + Duration::from_secs(interval));
                         let tx = tx.clone();
-                        let spec = spec.to_owned();
+                        let spec = if probe == Probe::Usb {
+                            usb_request
+                                .take()
+                                .filter(|(t, _)| t.elapsed() < Duration::from_secs(5))
+                                .map(|(_, cmd)| cmd)
+                                .unwrap_or_default()
+                        } else {
+                            spec.to_owned()
+                        };
                         thread::spawn(move || {
                             let res = match probe {
                                 Probe::Ping => ping(&spec),
                                 Probe::Temp => temperature(),
+                                Probe::Usb => components::extras::usb(&spec),
                                 Probe::Disk => disks(&spec),
                             };
                             let _ = tx.send((generation, key, res));
@@ -872,8 +887,16 @@ fn run(mut p: V, proxy: Proxy, mut generation: u64, rx: mpsc::Receiver<Request>)
                 enabled = components::enabled(&p)
                     .filter(|c| c.source.worker())
                     .collect();
-                due.clear();
+                if !has(&p, "codex") {
+                    codex = None;
+                }
+                due.retain(|key, _| *key == "codex" && codex.is_some());
+                if pending.contains("codex") && codex.is_some() {
+                    due.remove("codex");
+                    vals["codex"]["busy"] = json!(false);
+                }
                 pending.clear();
+                usb_request = None;
                 old = V::Null;
                 hotspot_due = Instant::now();
                 audio_retry = hotspot_due;

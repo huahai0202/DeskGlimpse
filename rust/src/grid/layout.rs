@@ -59,7 +59,8 @@ pub(super) fn layout(d: &V) -> (f32, Vec<Page<'_>>) {
         };
         let content_h = if single_row(p, w - 2. * inset) {
             match id {
-                "uptime" | "temp" | "hotspot" | "clipboard" => 36.,
+                "uptime" | "temp" => 56.,
+                "hotspot" | "clipboard" => 60.,
                 "ping" | "work" | "year" | "disk" | "sit" => 56.,
                 "brightness" => 74.,
                 "focus" => 66.,
@@ -195,8 +196,10 @@ pub fn paginate(d: &mut V, available: f32, requested: usize) -> usize {
         .iter()
         .position(|p| p.tiles.iter().any(|t| t.id == reveal))
         .unwrap_or(requested.min(count - 1));
+    let quota = pages[current].tiles.iter().any(|tile| tile.id == "codex");
     d["pages"] = json!(count);
     d["page"] = json!(current);
+    d["codexVisible"] = json!(quota);
     current
 }
 pub const PAGE_EFFECTS: [&str; 5] = ["横滑", "纵滑", "缩放", "揭幕", "无动画"];
@@ -372,7 +375,7 @@ fn draw_tile(c: &mut Canvas, d: &V, frame: usize, preview: bool, tile: &Tile<'_>
             [0.5, 0.5, w - 1., h - 1.],
             13.,
             bg,
-            ((bg >> 24) / 6 << 24) | 0xffffff,
+            (((bg >> 24) / 6) << 24) | 0xffffff,
         );
     } else if !preview {
         c.fill([0., 0., w, h], 0., 0x03000000)
@@ -443,7 +446,7 @@ pub(super) fn preview_tile(c: &mut Canvas, d: &V, id: &str, frame: usize, [x, y,
     };
     if !single_row(&d["o"], tile.w - 2. * tile.inset)
         && !components::get(id).unwrap().fixed_width
-        && id != "Media"
+        && !matches!(id, "Media" | "launcher" | "stash" | "language")
     {
         let min = components::get(id).unwrap().natural + tile.inset * 2.;
         tile.w = tile.w.min((w / tile.z).max(min));
@@ -949,16 +952,16 @@ pub fn draw(mut canvas: Option<&mut Canvas>, d: &V, frame: usize, preview: bool)
             }
         }
     }
-    if page.tiles.is_empty() {
-        if let Some(c) = canvas.as_deref_mut() {
-            button(
-                c,
-                [0., 0., width, 36.],
-                "settings",
-                "暂无内容 · 打开设置",
-                false,
-            )
-        }
+    if page.tiles.is_empty()
+        && let Some(c) = canvas.as_deref_mut()
+    {
+        button(
+            c,
+            [0., 0., width, 36.],
+            "settings",
+            "暂无内容 · 打开设置",
+            false,
+        )
     }
 
     if count == 1 {

@@ -1,25 +1,33 @@
 <p align="center">
-  <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v4.8.3 · Windows 11 原生 Rust 透明桌面组件">
+  <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v4.8.4 · Windows 11 原生 Rust 透明桌面组件">
 </p>
 
 <p align="center">
-  <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.8.3/DeskGlimpse-Setup-4.8.3-x64.exe"><img src="docs/setup.svg" width="220" alt="下载中文安装版 EXE"></a>
+  <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.8.4/DeskGlimpse-Setup-4.8.4-x64.exe"><img src="docs/setup.svg" width="220" alt="下载中文安装版 EXE"></a>
   <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.7.0/DeskGlimpse.exe"><img src="docs/download.svg" width="220" alt="下载 v4.7.0 单文件版 EXE"></a>
 </p>
 
 <p align="center">
-  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.8.3">v4.8.3 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">运行说明</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
+  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.8.4">v4.8.4 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">运行说明</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
 </p>
 
 **DeskGlimpse** 是一款适用于 Windows 11 的透明桌面工具。你可以把时间、天气和设备电量放在第一页，把番茄钟和系统性能放在第二页，也可以只留一个音乐播放器。滚动鼠标滚轮即可翻页。
 
-**[下载安装版（Windows x64）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.8.3/DeskGlimpse-Setup-4.8.3-x64.exe)** · [下载免安装版（v4.7.0）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.7.0/DeskGlimpse.exe) · [更新说明与 SHA-256 校验值](https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.8.3)
+**[下载安装版（Windows x64）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.8.4/DeskGlimpse-Setup-4.8.4-x64.exe)** · [下载免安装版（v4.7.0）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.7.0/DeskGlimpse.exe) · [更新说明与 SHA-256 校验值](https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.8.4)
 
-双击单个 EXE 即可运行。界面由 Rust、Win32、Direct2D 和 DirectWrite 实现，无需 WebView2 或 .NET。主程序使用普通权限，可选的手柄电量服务也集成在同一文件中。
+双击单个 EXE 即可运行。界面由 Rust、Win32、Direct2D 和 DirectWrite 实现，无需 WebView2 或 .NET。主程序使用普通权限。
 
 <p align="center">
   <img src="docs/desktop-4.6.0.png" width="460" alt="DeskGlimpse 双列桌面布局，展示时间、耳机电量、天气、网速、备忘清单、倒数日和双语歌词">
 </p>
+
+## v4.8.4 更新
+
+- **桌面工具**　新增屏幕使用时间、文件暂存区、快捷启动器、取色器、输入法和 USB 设备管理。快捷启动器支持自定义每行数量、拖动排序和添加文件夹。
+- **声音控制**　新增应用音量混合器，可单独调节应用音量。
+- **截图与剪贴板**　支持多张截图悬浮预览、窗口选取、图形和文字标注。可将截图或剪贴板内的文字、图片、文件拖到其他应用。
+- **设备与布局**　移除手柄组件，新安装包不再附带手柄服务。调整单列组件布局和设置预览，优化计时器与番茄钟。
+- **稳定性**　重构窗口、事件和绘图模块，避免显示器切换后的旧查询覆盖亮度数据，保护读取异常的暂存区和启动器列表。
 
 ## v4.8.3 更新
 
@@ -39,7 +47,7 @@
 
 ## v4.8.0 更新
 
-- **Codex 额度**　通过已登录的 Codex CLI 读取当前账号的 5 小时和每周剩余额度及重置时间。桌面可见时每分钟更新，也可点击刷新。不读取账号凭据文件，不提供账号切换。
+- **Codex 额度**　通过已登录的 Codex CLI 读取当前账号的 5 小时和每周剩余额度及重置时间。额度所在页可见时每分钟更新，点击刷新可跳过缓存。不读取账号凭据文件，不提供账号切换。
 - **交互反馈**　计时器、剪贴板、截图与录屏、额度刷新及设置控件增加悬停和按下反馈。
 - **组件教程**　在「组件」页选中任意组件，点击名称旁的「教程」。和风天气配置页也可直接查看教程并打开控制台。
 - **桌面整理**　入口已移至「布局」顶部，可在旁边查看分页、排序和移除教程。
@@ -86,25 +94,29 @@
 
 ## 主要功能
 
-- **独立面板**　拖动详情面板顶部可调整位置，底色和透明度跟随月历。计时器、月历、剪贴板、音量、麦克风、耳机和手柄面板支持置顶。
+- **独立面板**　拖动详情面板顶部可调整位置，底色和透明度跟随月历。计时器、月历、剪贴板、音量、麦克风、耳机面板支持置顶。
 - **自由分页**　从 27 个组件中挑选常用项。进入「展开整理」新增页面，跨页拖动组件，或删除空页。第一页没放满也能用下一页。
 - **主题与布局**　六种主题色，支持单列、双列、跨列及每个组件独立的大小、颜色和不透明度。可选择显示器、拖动定位、吸附边缘或锁定位置。
 - **桌面快捷操作**　直接开关移动热点、调整音量、切换麦克风静音。网络延迟可测网关、指定 IPv4，或测量 ChatGPT 网站的 HTTPS 响应时间。
 - **Codex 额度**　通过本机 Cockpit Tools CLI 查看脱敏账号、5 小时和每周剩余额度。浏览账号后需确认才能切换。
 - **本地备份**　保存设置、备忘或休息日时，程序会尝试在 `%LOCALAPPDATA%\DeskGlimpse\Backups` 保留当前和上一份文件。备忘为明文，请勿公开分享备份。
 
-## 28 个组件
+## 32 个组件
 
 | 用途 | 可选组件 |
 | --- | --- |
 | 日程与天气 | 时间与日期、天气与气温、全部备忘、倒数日、下班倒计时、休假倒计时 |
-| 设备与音频 | 电脑电量、蓝牙耳机、手柄、音乐播放器、声音控制（输出与麦克风）、音频频谱 |
+| 设备与音频 | 电脑电量、蓝牙耳机、音乐播放器、声音控制（输出、麦克风、应用音量混合器）、音频频谱、USB 设备管理 |
 | 专注与时间 | 计时器、番茄钟、久坐提醒、时间进度、开机时长 |
 | 网络与系统 | 实时网速（点 Wi-Fi 打开系统可用网络列表）、网络延迟、移动热点、系统性能、硬件温度、磁盘空间 |
-| 桌面工具 | 剪贴板、屏幕亮度、截图与录屏 |
+| 桌面工具 | 剪贴板、屏幕亮度、截图与录屏（悬浮预览、拖出图片、截图标注）、屏幕使用时间、文件暂存区、快捷启动器、取色器、输入法 |
 | 开发工具 | Codex 额度 |
 
 [查看组件用法和数据来源](rust/README.md#自由组合布局)
+
+单列自动占满整行，双列可以在「外观」中切换半行和整行。单列下恢复默认外观仍会保留双列占宽。
+
+在剪贴板面板中，单击记录可重新复制，按住可拖出。文字可拖入支持拖放的输入框，图片以原尺寸 PNG 文件拖出。资源管理器复制的文件需保留在原路径。关闭面板后不保留记录列表。
 
 ## 快速上手
 
@@ -122,15 +134,13 @@
 
 - **音乐播放**　通过 Windows 媒体会话显示封面、歌名和艺人，可切歌、暂停或拖动进度条。播放器未开放的操作会变灰。
 - **同步歌词**　在「组件 → 音乐播放器 → 高级」中指定 FLAC 目录，支持逐字高亮及单行、双行显示。联网匹配需另行开启，开启后本地未匹配的歌名和歌手会发送到 LRCLIB。
-- **设备电量**　选中蓝牙耳机或手柄，进入「高级」自定义名称。设备连接时图标渐亮，充电时电量条显示流光。
+- **设备电量**　选中蓝牙耳机，进入「高级」自定义名称。设备连接时图标渐亮，充电时电量条显示流光。
 
 ## 一个程序，两种运行方式
 
-**安装版**　退出桌面程序，运行 DeskGlimpse-Setup-4.8.3-x64.exe。安装向导使用 .NET Framework 4.8，默认按当前用户安装。旧 MSI 版请先卸载或选择不同目录。新版可通过 Windows「已安装的应用」修复或卸载。
+**安装版**　退出桌面程序，运行 DeskGlimpse-Setup-4.8.4-x64.exe。安装向导使用 .NET Framework 4.8，默认按当前用户安装。旧 MSI 版请先卸载或选择不同目录。新版可通过 Windows「已安装的应用」修复或卸载。
 
-**免安装版**　双击 `DeskGlimpse.exe` 以普通权限显示桌面组件。时钟、天气、音乐、耳机和手柄 DInput 模式都可直接使用。
-
-黑武士 4 的 XInput 电量直读需要[飞智过滤驱动](tools/README.md)。已配置电量服务时，Windows 在开机时用 `--battery-service` 参数启动同一个 EXE。任务管理器中会看到两个同名进程，只有后台服务使用系统权限。详见[电量服务说明](rust/README.md#可选的白灯电量服务)。
+**免安装版**　双击 `DeskGlimpse.exe` 以普通权限显示桌面组件。时钟、天气、音乐、耳机都可直接使用。
 
 ## 配置和风天气
 
@@ -166,33 +176,7 @@
 - 天气数据来自[和风天气](https://www.qweather.com/)。实况默认每 15 分钟刷新，缓存最多保留 45 分钟。高低温和逐小时预报通常每小时刷新。
 - 开启雨强图或降雨提醒后，每 5 分钟检查分钟降水。气象预警独立刷新，默认每 5 分钟检查一次。
 - 城市搜索使用[和风 GeoAPI](https://dev.qweather.com/docs/api/geoapi/city-lookup/)，天气按选定坐标查询，无需系统定位权限。
-- 耳机默认每 15 秒刷新，手柄每 5 秒刷新。桌面组件被遮挡且设置窗口关闭时，主程序暂停轮询设备，电量服务仍按自己的周期读取手柄。
-
-</details>
-
-## 飞智黑武士 4 Pro
-
-**白灯和蓝灯自动识别。** 手柄切换模式后，组件会在下一次刷新时选择对应的读取方式。默认每 5 秒检查一次，也可以双击手柄图标立即刷新，无需重启组件。
-
-| 手柄模式 | 读取方式 | 使用说明 |
-| :--- | :--- | :--- |
-| 蓝灯 DInput | 直接读取 HID 设备信息 | 无需安装飞智 Xbox 过滤驱动。若只收到充电码，显示「充电中」和「—」。 |
-| 白灯 XInput | 优先读取电量服务的近期报告，缺失时尝试驱动直读、Windows 和 XInput | 直读依赖[飞智 Xbox 过滤驱动](tools/README.md)。如果只能读取档位，显示空、低、中或满。 |
-
-**为什么绿灯时从 80% 变成了 100%？** 实测黑武士 4 刺客信条联名款（机型 91）亮绿灯时，两种模式都返回 `04`。组件据此换算这款手柄的满电档位。
-
-| 上报档位 | `01` | `02` | `03` | `04` | `05` |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| 估算电量 | 25% | 50% | 75% | 100% | 100% |
-
-**100% 是档位估算值。** 红灯和绿灯都可能上报 `04`。有明确充电报告时显示「充电中」，接电但无法确认充满时显示「已接电」。请以手柄充电指示灯判断是否充满。独立充电时，接电标志无法确定数据是否仍通过 2.4G 接收器传输。
-
-<details>
-<summary><strong>为什么显示「已识别」或「—」？</strong></summary>
-
-- **已识别**　检测到接收器或设备接口，但还没有确认手柄在线。模式切换时可能短暂出现。等待手柄重新连接后再双击刷新。
-- **已连接，电量为「—」**　已确认手柄在线，但没有可信的电量值。部分接收器始终向 Windows 返回 100%，组件会忽略这个单独的读数。
-- **白灯直读无响应**　如果刚启动驱动，可重新插入接收器。蓝灯模式直接读取 HID，不需要这一步。
+- 耳机默认每 15 秒刷新。桌面组件被遮挡且设置窗口关闭时，主程序暂停轮询设备。
 
 </details>
 
@@ -202,7 +186,7 @@
 
 连接多副耳机时，优先显示有读数的设备，再按名称排序。仅支持低功耗蓝牙或使用专用 USB 接收器的耳机可能无法识别。
 
-月历、备忘、时间和设备电量可离线使用。设置保存在当前用户的 `HKCU\Software\DeskGlimpse`。设备数据和壁纸留在本机，程序不记录手柄按键。
+月历、备忘、时间和设备电量可离线使用。设置保存在当前用户的 `HKCU\Software\DeskGlimpse`。设备数据和壁纸留在本机。
 
 ## 开发与构建
 
@@ -214,8 +198,8 @@ cargo test --locked --release
 cargo build --locked --release
 ```
 
-构建只生成一个 `DeskGlimpse.exe`，位于 Cargo 目标目录的 `release` 子目录。服务使用同一文件的 `--battery-service` 入口。详见 [Rust 模块说明](rust/README.md#开发)。
+构建只生成一个 `DeskGlimpse.exe`，位于 Cargo 目标目录的 `release` 子目录。详见 [Rust 模块说明](rust/README.md#开发)。
 
 生成中文安装包请参阅 [EXE 安装包构建说明](installer/README.md)。
 
-手柄通信参考 [Wireless-Device-Battery-Monitor-CN 的 Vader 4 协议说明](https://github.com/fuyue521/Wireless-Device-Battery-Monitor-CN/blob/main/docs/flydigi_vader4.md)。图标外观参考 [vivo TWS 4](https://shop.vivo.com.cn/product/10009469) 和 [黑武士 4 Pro 黑旗联名款](https://furper.com/products/flydigi-vader-4-pro-wireless-gaming-controller)。
+耳机图标外观参考 [vivo TWS 4](https://shop.vivo.com.cn/product/10009469)。

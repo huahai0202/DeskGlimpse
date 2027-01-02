@@ -477,7 +477,7 @@ mod tests {
             for ids in [
                 json!(["Media"]),
                 json!(["Clock", "Media", "Audio"]),
-                json!(["Media", "Weather", "Pad"]),
+                json!(["Media", "Weather", "timer"]),
             ] {
                 let mut d = json!({"o":config::defaults(),"media":{"title":"旧曲","timeline":{"duration":100000000}}});
                 d["o"]["Grid"]["sets"][0] = ids;
@@ -502,11 +502,11 @@ mod tests {
     #[test]
     fn media_row_only_when_active() {
         let mut d = json!({"o":config::defaults()});
-        d["o"]["Grid"]["sets"][0] = json!(["Audio", "Pad", "Media"]);
+        d["o"]["Grid"]["sets"][0] = json!(["Audio", "timer", "Media"]);
         let baseline = dimensions(&d);
         d["media"] = json!({"title":"曲目"});
         assert!(dimensions(&d).1 > baseline.1);
-        d["o"]["Grid"]["sets"][0] = json!(["Audio", "Pad"]);
+        d["o"]["Grid"]["sets"][0] = json!(["Audio", "timer"]);
         assert_eq!(dimensions(&d), baseline);
     }
     #[test]

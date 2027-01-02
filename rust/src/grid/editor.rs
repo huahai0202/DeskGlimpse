@@ -308,7 +308,11 @@ fn inspector(
     let width = w - 30.;
     let field = start + 72.;
     let fw = width - 72.;
-    let height = 444.;
+    let height = if section == 1 && p["Grid"]["single"][index(p)] == true {
+        412.
+    } else {
+        444.
+    };
     c.boxed([x, y, w, height], 16., 0x77101b2b, 0x30ffffff);
     let tutorial = crate::form::guide::available(sel);
     if tutorial {
@@ -391,8 +395,18 @@ fn inspector(
     options(c, [start, y + 166., width, 34.], tabs, section, "section");
     let mut row = y + 210.;
     if section == 1 {
+        if p["Grid"]["single"][index(p)] != true {
+            c.text([start, row, 70., 30.], "占宽", 11.5, MUTED, false, -1);
+            options(
+                c,
+                [field, row, fw, 30.],
+                &["半行", "整行"],
+                style(p, sel, "span"),
+                &format!("grid:span:{sel}"),
+            );
+            row += 32.;
+        }
         for (i, label) in [
-            "占宽",
             "大小",
             "文字颜色",
             "文字不透明度",
@@ -414,24 +428,17 @@ fn inspector(
         options(
             c,
             [field, row, fw, 30.],
-            &["半行", "整行"],
-            style(p, sel, "span"),
-            &format!("grid:span:{sel}"),
-        );
-        options(
-            c,
-            [field, row + 32., fw, 30.],
             &["小", "中", "大"],
             style(p, sel, "size"),
             &format!("grid:size:{sel}"),
         );
         for i in 0..2 {
-            let cy = row + 79. + i as f32 * 64.;
+            let cy = row + 47. + i as f32 * 64.;
             style_controls(c, p, sel, i, [field, cy, fw], [field, cy + 32., fw]);
         }
         button(
             c,
-            [start, y + 405., width, 29.],
+            [start, row + 163., width, 29.],
             &format!("grid:reset:{sel}"),
             "恢复默认外观",
             false,
@@ -440,11 +447,45 @@ fn inspector(
     }
     let detail = section == 2;
     if !detail {
+        if sel == "launcher" {
+            c.text(
+                [start, row, width, 24.],
+                "每行显示数量",
+                12.,
+                MUTED,
+                false,
+                -1,
+            );
+            options(
+                c,
+                [start, row + 27., width, 34.],
+                &["自动", "1", "2", "3", "4", "5", "6"],
+                p["LauncherColumns"].as_u64().unwrap_or(0) as usize,
+                "launcher_columns",
+            );
+            row += 72.;
+            let half = (width - 8.) / 2.;
+            button(
+                c,
+                [start, row, half, 34.],
+                "extra:launcher:add",
+                "添加应用",
+                false,
+            );
+            button(
+                c,
+                [start + half + 8., row, half, 34.],
+                "extra:launcher:folder",
+                "添加文件夹",
+                false,
+            );
+            row += 42.;
+        }
         if sel == "clipboard" {
             options(
                 c,
                 [start, row, width, 32.],
-                &["全部", "文字", "图片"],
+                &["全部", "文字", "图片", "文件"],
                 p["ClipType"].as_u64().unwrap_or(0) as usize,
                 "cliptype",
             );
@@ -697,10 +738,9 @@ fn inspector(
             row += 38.;
         }
     }
-    if detail && matches!(sel, "Audio" | "Pad" | "Media") {
+    if detail && matches!(sel, "Audio" | "Media") {
         let (key, label, empty) = match sel {
             "Audio" => ("AudioName", "耳机显示名称", "使用设备名称"),
-            "Pad" => ("PadName", "手柄显示名称", "使用默认名称"),
             _ => ("MusicDir", "本地歌词 · FLAC 文件夹", "粘贴文件夹路径"),
         };
         c.text([start, row, width, 26.], label, 12., MUTED, false, -1);
@@ -772,6 +812,7 @@ fn inspector(
         "volume" => "关闭快捷静音后，单击麦克风打开声音面板",
         "brightness" => "在操作面板中分别调节各块屏幕",
         "clipboard" => "仅在展开操作面板时读取剪贴板历史",
+        "launcher" => "空间较窄时仅显示图标，添加后立即保存",
         "focus" => "预设时间为专注分钟数 / 休息分钟数",
         "sit" => "空闲 3 分钟后重新计时",
 

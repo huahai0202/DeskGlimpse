@@ -872,10 +872,7 @@ pub fn draw(
     if let Some(title) = &state.event_name
         && let Some(date) = state.focused_day(today)
     {
-        let active = state
-            .countdown
-            .iter()
-            .any(|(target, _)| *target == date);
+        let active = state.countdown.iter().any(|(target, _)| *target == date);
         c.fill([20., h - 110., w - 40., 1.], 0., LINE);
         let label = if state.event_error {
             "保存失败，请重试"
@@ -1108,11 +1105,7 @@ fn grid(
         if active {
             c.fill([x + 2., y, cw - 4., rh - 2.], 12., ACC)
         }
-        if state
-            .countdown
-            .iter()
-            .any(|(target, _)| *target == d)
-        {
+        if state.countdown.iter().any(|(target, _)| *target == d) {
             c.boxed(
                 [x + 2., y, cw - 4., rh - 2.],
                 12.,

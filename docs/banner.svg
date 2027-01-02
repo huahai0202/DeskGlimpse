@@ -32,7 +32,7 @@
         <rect x="7" y="22" width="9" height="7" rx="2"/>
         <path d="M18 7a11 11 0 0 1 0 22Z"/>
       </g>
-      <text x="48" y="13" fill="#a8d9ff" font-size="15" letter-spacing="2.5" font-weight="bold">WINDOWS 11   /   RUST   /   v4.8.3</text>
+      <text x="48" y="13" fill="#a8d9ff" font-size="15" letter-spacing="2.5" font-weight="bold">WINDOWS 11   /   RUST   /   v4.8.4</text>
       <text y="87" x="-4" font-size="63" font-weight="bold" letter-spacing="-2">Desk<tspan fill="#8acfff">Glimpse</tspan></text>
       <text y="134" font-size="23" fill="#dcecf9">27 个透明桌面组件，自由组合与分页</text>
     </g>
@@ -50,10 +50,9 @@
         <rect y="45" width="280" height="7" rx="3.5" fill="#c4d5e5"/><rect y="45" width="168" height="7" rx="3.5" fill="url(#meter)"/>
       </g>
       <g transform="translate(782 177)">
-        <path d="M4 3Q5 0 10 0h11q7 0 9 5l6 19q1 9-6 6l-8-8H9l-8 8q-8 2-6-7L0 6Z"/>
-        <path d="M4 11h9M8.5 6.5v9" stroke="#1a344f" stroke-width="3" stroke-linecap="round"/>
-        <circle cx="22" cy="12" r="2.4" fill="#1a344f"/><circle cx="27" cy="8" r="2.4" fill="#1a344f"/>
-        <text x="54" y="20" font-size="20">黑武士 4</text>
+        <rect x="1" y="3" width="34" height="20" rx="4" fill="none" stroke="currentColor" stroke-width="2"/>
+        <rect x="5" y="7" width="26" height="12" rx="2"/><rect x="37" y="9" width="3" height="8" rx="1"/>
+        <text x="54" y="20" font-size="20">电脑电量</text>
         <text x="280" y="22" font-size="27" text-anchor="end">100%</text>
         <rect y="45" width="280" height="7" rx="3.5" fill="url(#meter)"/>
       </g>

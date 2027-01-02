@@ -8,7 +8,7 @@ use std::{
     process::{Command, Stdio},
     sync::mpsc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -18,34 +18,6 @@ fn executable() -> Option<PathBuf> {
     std::env::split_paths(&path).filter(|p|p.is_absolute()).map(|p|p.join("codex.exe"))
         .chain(std::env::var_os("APPDATA").map(|root|PathBuf::from(root).join(r"npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe")))
         .find(|p|p.is_file())
-}
-
-fn exchange(mut input: impl Write, output: impl Read) -> Result<V> {
-    let mut lines = BufReader::new(output.take(2 * 1024 * 1024)).lines();
-    for msg in [
-        json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"deskglimpse","version":env!("CARGO_PKG_VERSION")}}}),
-        json!({"method":"initialized"}),
-        json!({"id":2,"method":"account/rateLimits/read","params":{}}),
-    ] {
-        writeln!(input, "{msg}")
-            .and_then(|_| input.flush())
-            .map_err(|_| "无法连接 Codex")?;
-        if msg["id"].is_null() {
-            continue;
-        }
-        let reply = lines
-            .by_ref()
-            .filter_map(|line| serde_json::from_str::<V>(&line.ok()?).ok())
-            .find(|v| v["id"] == msg["id"] && v["method"].is_null())
-            .ok_or("Codex 未响应")?;
-        if !reply["error"].is_null() {
-            return Err("请检查 Codex 登录状态和网络");
-        }
-        if msg["id"] == 2 {
-            return parse(&reply["result"], Local::now().timestamp());
-        }
-    }
-    Err("未收到额度数据")
 }
 
 fn parse(result: &V, now: i64) -> Result<V> {
@@ -79,38 +51,192 @@ fn parse(result: &V, now: i64) -> Result<V> {
     Ok(data)
 }
 
-fn load() -> Result<V> {
-    let exe = executable().ok_or("未找到 Codex CLI")?;
-    let mut child = Command::new(exe)
-        .arg("app-server")
-        .creation_flags(0x08000000)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "无法启动 Codex CLI")?;
-    let stdin = child.stdin.take().unwrap();
-    let stdout = child.stdout.take().unwrap();
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(exchange(stdin, stdout));
-    });
-    let answer = rx
-        .recv_timeout(Duration::from_secs(20))
-        .unwrap_or(Err("Codex 请求超时"));
-    // Closing stdin normally ends app-server. Bound cleanup to this child only.
-    for _ in 0..20 {
-        if let Ok(Some(_)) = child.try_wait() {
-            return answer;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    answer
+struct Session {
+    child: std::process::Child,
+    replies: mpsc::Receiver<V>,
+    id: u64,
 }
-pub(crate) fn request() -> V {
-    load().unwrap_or_else(|msg| json!({"error":msg}))
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        for _ in 0..20 {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Session {
+    fn start() -> Result<Self> {
+        let exe = executable().ok_or("未找到 Codex CLI")?;
+        let mut child = Command::new(exe)
+            .arg("app-server")
+            .creation_flags(0x08000000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "无法启动 Codex CLI")?;
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let (tx, replies) = mpsc::sync_channel(8);
+        thread::spawn(move || {
+            loop {
+                let mut line = String::new();
+                if output
+                    .by_ref()
+                    .take(2 * 1024 * 1024)
+                    .read_line(&mut line)
+                    .is_err()
+                    || !line.ends_with('\n')
+                {
+                    break;
+                }
+                // Drain notifications even when no request is pending.
+                if let Ok(v) = serde_json::from_str::<V>(&line)
+                    && v["id"].is_u64()
+                    && v["method"].is_null()
+                    && tx.send(v).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let mut session = Self {
+            child,
+            replies,
+            id: 0,
+        };
+        session.call(
+            "initialize",
+            json!({"clientInfo":{"name":"deskglimpse","version":env!("CARGO_PKG_VERSION")}}),
+        )?;
+        session.send(json!({"method":"initialized"}))?;
+        Ok(session)
+    }
+    fn send(&mut self, msg: V) -> Result<()> {
+        let input = self.child.stdin.as_mut().unwrap();
+        writeln!(input, "{msg}")
+            .and_then(|_| input.flush())
+            .map_err(|_| "无法连接 Codex")
+    }
+    fn call(&mut self, method: &str, params: V) -> Result<V> {
+        self.id += 1;
+        self.send(json!({"id":self.id,"method":method,"params":params}))?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let mut reply = self
+                .replies
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|e| match e {
+                    mpsc::RecvTimeoutError::Timeout => "Codex 请求超时",
+                    _ => "Codex 未响应",
+                })?;
+            if reply["id"] != self.id {
+                continue;
+            }
+            if !reply["error"].is_null() {
+                return Err("请检查 Codex 登录状态和网络");
+            }
+            return Ok(reply["result"].take());
+        }
+    }
+}
+
+#[derive(Default)]
+struct Client {
+    session: Option<Session>,
+    cache: Option<(Instant, V)>,
+    failures: u32,
+}
+impl Client {
+    fn read(&mut self) -> Result<V> {
+        if self.session.is_none() {
+            self.session = Some(Session::start()?);
+        }
+        let data = self
+            .session
+            .as_mut()
+            .unwrap()
+            .call("account/rateLimits/read", json!({}))?;
+        parse(&data, Local::now().timestamp())
+    }
+    fn request(&mut self, manual: bool) -> V {
+        if !manual
+            && let Some((at, data)) = &self.cache
+            && at.elapsed() < Duration::from_secs(60)
+            && self.failures == 0
+        {
+            return data.clone();
+        }
+        let reuse = self.session.is_some();
+        let mut result = self.read();
+        if reuse && matches!(result, Err("Codex 未响应" | "无法连接 Codex")) {
+            self.session = None;
+            result = self.read();
+        }
+        self.finish(result)
+    }
+    fn finish(&mut self, result: Result<V>) -> V {
+        match result {
+            Ok(v) => {
+                self.failures = 0;
+                self.cache = Some((Instant::now(), v.clone()));
+                v
+            }
+            Err(e) => {
+                self.session = None;
+                self.failures = (self.failures + 1).min(4);
+                if self
+                    .cache
+                    .as_ref()
+                    .is_some_and(|(t, _)| t.elapsed() >= Duration::from_secs(600))
+                {
+                    self.cache = None;
+                }
+                let mut v = self
+                    .cache
+                    .as_ref()
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or(json!({}));
+                v["error"] = json!(e);
+                v
+            }
+        }
+    }
+}
+
+// A single owner serializes requests and releases only our child after inactivity.
+pub(crate) fn worker(results: mpsc::Sender<(u64, &'static str, V)>) -> mpsc::Sender<(u64, bool)> {
+    let (tx, rx) = mpsc::channel::<(u64, bool)>();
+    thread::spawn(move || {
+        let mut client = Client::default();
+        loop {
+            let (epoch, manual) = match rx.recv_timeout(Duration::from_secs(90)) {
+                Ok(job) => job,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    client.session = None;
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            let mut data = client.request(manual);
+            let mut delay = (60u64 << client.failures.saturating_sub(1)).min(300);
+            if let Some((at, _)) = &client.cache {
+                let lifetime = if client.failures == 0 { 60u64 } else { 600 };
+                delay = delay.min(lifetime.saturating_sub(at.elapsed().as_secs()).max(1));
+            }
+            data["interval"] = json!(delay);
+            if results.send((epoch, "codex", data)).is_err() {
+                break;
+            }
+        }
+    });
+    tx
 }
 
 pub(super) fn draw(
@@ -127,7 +253,11 @@ pub(super) fn draw(
 ) {
     let v = &data["samples"][id];
     let muted = (fg & 0xffffff) | 0xc9000000;
-    c.hit([0., 0., w - 65., 24.], "expand:codex");
+    let wide = crate::grid::single_row(&data["o"], w);
+    c.hit(
+        [0., 0., if wide { w } else { w - 65. }, 24.],
+        "expand:codex",
+    );
     crate::grid::badge(c, id, 0., 0., 22., accent);
     let plan = s(&v["plan"]);
     let title = if plan.is_empty() {
@@ -135,8 +265,13 @@ pub(super) fn draw(
     } else {
         format!("Codex · {plan}")
     };
+    let title = if v["error"].is_string() && v["time"].is_string() {
+        "Codex · 缓存".to_string()
+    } else {
+        title
+    };
     c.text([29., 0., w - 96., 22.], &title, 13., accent, true, -1);
-    let b = [w - 58., 0., 58., 24.];
+    let b = [w - 58., if wide { 42. } else { 0. }, 58., 24.];
     c.boxed(
         b,
         7.,
@@ -158,6 +293,7 @@ pub(super) fn draw(
     if !preview && v["busy"] != true {
         c.hit(b, "component:codex:refresh");
     }
+    let w = if wide { w - 70. } else { w };
     if v["time"].is_null() {
         c.text(
             [0., 33., w, 35.],
@@ -203,7 +339,11 @@ pub(super) fn draw(
                 "等待更新".into()
             } else {
                 t.with_timezone(&Local)
-                    .format("%m/%d %H:%M 重置")
+                    .format(if half < 117. {
+                        "%m/%d %H:%M"
+                    } else {
+                        "%m/%d %H:%M 重置"
+                    })
                     .to_string()
             };
             c.text([x, 64., half, 21.], &text, 11., muted, false, -1);
@@ -227,6 +367,20 @@ mod tests {
     #[test]
     #[ignore = "requires signed-in Codex CLI"]
     fn local_quota() {
-        assert!(load().unwrap()["time"].is_string());
+        let mut client = Client::default();
+        assert!(client.request(false)["time"].is_string());
+        let pid = client.session.as_ref().unwrap().child.id();
+        assert!(client.request(true)["time"].is_string());
+        assert_eq!(client.session.as_ref().unwrap().child.id(), pid);
+    }
+    #[test]
+    fn cache_and_fallback() {
+        let mut c = Client::default();
+        let data = json!({"time":"12:00","hour":{"left":25}});
+        c.finish(Ok(data.clone()));
+        assert_eq!(c.request(false), data);
+        assert_eq!(c.finish(Err("offline"))["hour"]["left"], 25);
+        c.cache.as_mut().unwrap().0 -= Duration::from_secs(601);
+        assert!(c.finish(Err("offline"))["time"].is_null());
     }
 }

@@ -3,6 +3,7 @@ use crate::{V, paint::Canvas, ui::s};
 mod battery;
 pub(crate) mod clock;
 pub(crate) mod codex;
+pub(crate) mod extras;
 mod forecast;
 mod memos;
 mod metrics;
@@ -11,8 +12,8 @@ pub(crate) mod quick;
 
 mod runtime;
 pub mod tools;
-pub use battery::device_name;
 pub(crate) use battery::AudioPages;
+pub use battery::device_name;
 pub use player::media_height;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,19 +29,21 @@ pub enum Sampler {
     Sit,
     Year,
     Volume,
+    ScreenTime,
+    Language,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Probe {
     Ping,
     Temp,
     Disk,
+    Usb,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Clock,
     Weather,
     Audio,
-    Pad,
     Media,
     Calendar,
     Sample(Sampler),
@@ -68,7 +71,45 @@ pub struct View<'a> {
     pub fg: u32,
     pub accent: u32,
 }
+/// Panel behavior belongs to the catalog, alongside its renderer and data source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanelKind {
+    None,
+    Clock,
+    Timer,
+    Focus,
+    Clipboard,
+    Brightness,
+    Headphones,
+    Volume,
+    Capture,
+    /// A list supplied by a system probe.
+    SystemList,
+    /// A list owned by the application.
+    LocalList,
+}
+impl PanelKind {
+    pub fn is_list(self) -> bool {
+        matches!(self, Self::SystemList | Self::LocalList)
+    }
+    pub fn can_pin(self) -> bool {
+        match self {
+            Self::None | Self::Clock | Self::Brightness | Self::Capture => false,
+            Self::Timer
+            | Self::Focus
+            | Self::Clipboard
+            | Self::Headphones
+            | Self::Volume
+            | Self::SystemList
+            | Self::LocalList => true,
+        }
+    }
+}
+pub(crate) fn panel_kind(id: &str) -> PanelKind {
+    get(id).map_or(PanelKind::None, |c| c.panel)
+}
 pub struct Component {
+    pub(crate) panel: PanelKind,
     pub id: &'static str,
     pub name: &'static str,
     pub icon: char,
@@ -92,7 +133,12 @@ impl Component {
         } else {
             cell / z
         };
-        let h = (self.height)(d);
+        let h = match self.id {
+            "stash" | "launcher" | "language" => {
+                extras::grid_height(self.id, w, &d["samples"][self.id], &d["o"])
+            }
+            _ => (self.height)(d),
+        };
         (h > 0.).then_some((w, h, z))
     }
 }
@@ -108,7 +154,7 @@ impl Component {
     pub fn details(&self) -> Option<&'static str> {
         match self.source {
             Source::Weather => Some("天气设置"),
-            Source::Audio | Source::Pad => Some("设备设置"),
+            Source::Audio => Some("设备设置"),
             Source::Media => Some("歌词设置"),
             _ => None,
         }
@@ -116,7 +162,6 @@ impl Component {
     pub fn selection(&self, p: &V) -> usize {
         match self.source {
             Source::Media if p["Lyrics"] == true => 1 + usize::from(p["TwoLines"] == true),
-            Source::Pad => usize::from(p["ShowMode"] == true),
             Source::Slow(_, Probe::Ping) => usize::from(p["Grid"]["chatgptLatency"] == true),
             _ => 0,
         }
@@ -128,7 +173,6 @@ impl Component {
                 p["TwoLines"] = (j == 2).into();
             }
             Source::Slow(_, Probe::Ping) => p["Grid"]["chatgptLatency"] = (j == 1).into(),
-            Source::Pad => p["ShowMode"] = (j == 1).into(),
             _ => {}
         }
     }

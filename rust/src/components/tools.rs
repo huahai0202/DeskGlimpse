@@ -1,3 +1,5 @@
+mod mixer;
+mod queries;
 mod time_panel;
 use super::View;
 use crate::{
@@ -7,135 +9,11 @@ use crate::{
 };
 use std::time::{Duration, Instant};
 
-struct Timer {
-    watch: bool,
-    laps: Vec<Duration>,
-    lap_index: usize,
-    duration: u64,
-    elapsed: Duration,
-    start: Option<Instant>,
-}
-impl Default for Timer {
-    fn default() -> Self {
-        Self {
-            watch: false,
-            laps: Vec::new(),
-            lap_index: 0,
-            duration: 300,
-            elapsed: Duration::ZERO,
-            start: None,
-        }
-    }
-}
-impl Timer {
-    fn elapsed(&self, t: Instant) -> Duration {
-        self.elapsed
-            + self
-                .start
-                .map_or(Duration::ZERO, |a| t.saturating_duration_since(a))
-    }
-    fn done(&self) -> bool {
-        !self.watch && self.elapsed.as_secs() >= self.duration
-    }
-    fn tick(&mut self, t: Instant) -> bool {
-        if self.start.is_none() {
-            return false;
-        }
-        if !self.watch && self.elapsed(t).as_secs() >= self.duration {
-            self.elapsed = Duration::from_secs(self.duration);
-            self.start = None;
-            crate::sources::notify();
-        }
-        true
-    }
-    fn reset(&mut self) {
-        self.laps.clear();
-        self.lap_index = 0;
-        self.elapsed = Duration::ZERO;
-        self.start = None
-    }
-    fn action(&mut self, cmd: &str, t: Instant) {
-        match cmd {
-            "toggle" => {
-                if self.start.is_some() {
-                    self.elapsed = self.elapsed(t);
-                    self.start = None
-                } else {
-                    if self.done() {
-                        self.reset()
-                    }
-                    self.start = Some(t)
-                }
-            }
-            "reset" => self.reset(),
-            _ if cmd.starts_with("quick:") && !self.watch && self.start.is_none() => {
-                if let Ok(n @ (1 | 3 | 5 | 10 | 15 | 30)) = cmd[6..].parse::<u64>() {
-                    self.reset();
-                    self.duration = n * 60;
-                    self.start = Some(t);
-                }
-            }
-            "extend" if !self.watch && !self.done() => {
-                if self.duration <= 86339 {
-                    self.duration += 60;
-                }
-            }
-            "lap" if self.watch && self.start.is_some() => {
-                self.lap_index = self.laps.len();
-                self.laps.push(self.elapsed(t));
-            }
-            "older" => self.lap_index = self.lap_index.saturating_sub(1),
-            "newer" if self.lap_index + 1 < self.laps.len() => self.lap_index += 1,
-            "watch" | "count" if self.start.is_none() && self.watch != (cmd == "watch") => {
-                self.watch = cmd == "watch";
-                self.reset()
-            }
-            _ if !self.watch && self.start.is_none() => {
-                if let Some(delta) = cmd
-                    .strip_prefix("delta:")
-                    .and_then(|n| n.parse::<i64>().ok())
-                {
-                    self.duration = self.duration.saturating_add_signed(delta).clamp(1, 86399);
-                    self.reset();
-                }
-            }
-            _ => {}
-        }
-    }
-    fn label(&self) -> String {
-        Self::format(self.seconds(Instant::now()))
-    }
-    fn seconds(&self, now: Instant) -> u64 {
-        let n = self.elapsed(now).as_secs();
-        if self.watch {
-            n
-        } else {
-            self.duration.saturating_sub(n)
-        }
-    }
-    fn format(v: u64) -> String {
-        format!("{:02}:{:02}:{:02}", v / 3600, v / 60 % 60, v % 60)
-    }
-    fn status(&self) -> &'static str {
-        if self.done() {
-            "时间到"
-        } else if self.start.is_some() {
-            if self.watch {
-                "秒表计时中"
-            } else {
-                "倒计时中"
-            }
-        } else if !self.elapsed.is_zero() {
-            "已暂停"
-        } else if self.watch {
-            "秒表"
-        } else {
-            "倒计时"
-        }
-    }
-}
+mod timer;
+use timer::Timer;
 #[derive(Default)]
 pub struct Tools {
+    pub(crate) extra: super::extras::Extra,
     pub active: String,
     pub clock_error: bool,
     clip_limit: usize,
@@ -146,53 +24,56 @@ pub struct Tools {
     timer_field: Option<usize>,
     first_digit: Option<u64>,
     pub(super) sound: V,
+    mixer: bool,
+    mixer_target: Option<String>,
     audio_worker: Option<std::sync::mpsc::Sender<String>>,
     lights: V,
     clips: V,
     images: crate::clip_history::Images,
     clip_sequence: u32,
+    drag_serial: u64,
     generation: u64,
     light_job: bool,
+    display_generation: u64,
     last_light: Option<Instant>,
     clip_job: bool,
     page: usize,
     wheel_delta: f32,
     pub drag: Option<(usize, u32)>,
 }
+#[cfg(test)]
+mod tests;
 pub fn has_panel(id: &str) -> bool {
-    matches!(
-        id,
-        "Clock"
-            | "focus"
-            | "timer"
-            | "clipboard"
-            | "brightness"
-            | "Audio"
-            | "Pad"
-            | "volume"
-            | "capture"
-    )
+    super::panel_kind(id) != super::PanelKind::None
 }
 impl Tools {
     pub fn invalidate_screens(&mut self) {
+        // An in-flight DDC query may complete after a display was replaced.
+        // Keep the worker busy until it finishes to avoid overlapping monitor I/O.
+        self.display_generation = self.display_generation.wrapping_add(1);
         self.lights = V::Null;
         self.last_light = None;
     }
     pub fn can_pin(&self) -> bool {
-        self.audio()
-            || matches!(
-                self.active.as_str(),
-                "Audio" | "focus" | "timer" | "clipboard" | "Pad"
-            )
+        super::panel_kind(&self.active).can_pin()
     }
     pub fn audio(&self) -> bool {
-        matches!(self.active.as_str(), "volume" | "Audio")
+        matches!(
+            super::panel_kind(&self.active),
+            super::PanelKind::Headphones | super::PanelKind::Volume
+        )
     }
     pub fn audio_reply(&mut self, g: u64, v: V) -> bool {
         if self.generation != g || self.sound == v {
             return false;
         }
+        if self.mixer && self.drag.is_some() {
+            return false;
+        }
         self.sound = v;
+        if self.mixer {
+            self.page = self.page.min(self.mix_rows().len().saturating_sub(1) / 5);
+        }
         true
     }
     fn listen(&mut self, proxy: &Proxy) {
@@ -204,15 +85,22 @@ impl Tools {
         std::thread::spawn(move || {
             let mut command = String::new();
             let mut last = None;
+            let mut apps = false;
             loop {
-                let v = crate::sound::panel_state(&command);
+                match command.as_str() {
+                    "apps:on" => apps = true,
+                    "apps:off" => apps = false,
+                    _ => (),
+                }
+                let v = crate::sound::panel_state(&command, apps);
                 if last.as_ref() != Some(&v) || !command.is_empty() {
                     last = Some(v.clone());
                     if tx.send_event(Msg::AudioPanel(slot, g, v)).is_err() {
                         break;
                     }
                 }
-                command = match rx.recv_timeout(Duration::from_millis(200)) {
+                command = match rx.recv_timeout(Duration::from_millis(if apps { 900 } else { 200 }))
+                {
                     Ok(op) => op,
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => String::new(),
                     Err(_) => break,
@@ -229,13 +117,17 @@ impl Tools {
         self.timer.tick(now)
     }
     pub fn close(&mut self) {
+        self.mixer = false;
+        self.mixer_target = None;
         self.audio_worker = None;
         self.sound = V::Null;
 
+        self.extra.reset();
         self.active.clear();
         self.clock_error = false;
         self.timer_field = None;
         self.first_digit = None;
+        self.drag_serial += 1;
         self.clips = V::Null;
         self.images.clear();
         self.clip_job = false;
@@ -252,7 +144,7 @@ impl Tools {
                 .last_light
                 .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(interval))
         {
-            self.query("brightness", None, proxy);
+            self.query_brightness(None, proxy);
         }
     }
     pub fn timer_default(&mut self, p: &V) {
@@ -275,7 +167,7 @@ impl Tools {
                 self.clip_job = false;
                 self.clips = V::Null;
                 self.images.clear();
-                self.query("clipboard", None, proxy);
+                self.query_clipboard(None, proxy);
             }
         }
         self.clip_limit = p["ClipRows"].as_u64().unwrap_or(6).clamp(1, 8) as usize;
@@ -284,7 +176,7 @@ impl Tools {
     pub fn sync(&mut self, p: &V, proxy: &Proxy) {
         self.light_step = p["LightStep"].as_i64().unwrap_or(5).clamp(1, 20) as i32;
         if grid::has(p, "brightness") && self.lights.is_null() {
-            self.query("brightness", None, proxy)
+            self.query_brightness(None, proxy)
         }
     }
     pub fn open(&mut self, id: &str, proxy: &Proxy) {
@@ -293,67 +185,11 @@ impl Tools {
         if self.audio() {
             self.listen(proxy)
         }
-        if matches!(id, "brightness" | "clipboard") {
-            self.query(id, None, proxy)
+        match id {
+            "brightness" => self.query_brightness(None, proxy),
+            "clipboard" => self.query_clipboard(None, proxy),
+            _ => {}
         }
-    }
-    pub fn refresh_history(&mut self, proxy: &Proxy) {
-        if self.active == "clipboard"
-            && !self.clip_job
-            && self.clip_sequence != crate::clip_history::sequence()
-        {
-            self.query("clipboard", None, proxy);
-        }
-    }
-    fn query(&mut self, id: &str, request: Option<(String, u32)>, proxy: &Proxy) {
-        let clip = id == "clipboard";
-        let filter = self.clip_type;
-        let flag = if clip {
-            &mut self.clip_job
-        } else {
-            &mut self.light_job
-        };
-        if *flag {
-            return;
-        }
-        *flag = true;
-        if !clip {
-            self.last_light = Some(Instant::now());
-        }
-        if clip {
-            self.clip_sequence = crate::clip_history::sequence();
-        }
-        let serial = self.generation;
-        let tx = proxy.clone();
-        std::thread::spawn(move || {
-            let job = request.as_ref().map(|(key, n)| (key.as_str(), *n));
-            let (data, images) = if clip {
-                crate::clip_history::read(job.map(|(key, _)| key), filter)
-            } else {
-                (crate::brightness::scan(job), Default::default())
-            };
-            let _ = tx.send_event(Msg::Tool(clip, serial, data, images));
-        });
-    }
-    pub fn receive(
-        &mut self,
-        clip: bool,
-        serial: u64,
-        data: V,
-        images: crate::clip_history::Images,
-    ) {
-        if clip {
-            if serial != self.generation || self.active != "clipboard" {
-                return;
-            }
-            self.clips = data;
-            self.images = images;
-            self.clip_job = false
-        } else {
-            self.light_job = false;
-            self.lights = data
-        }
-        self.page = self.page.min(self.pages() - 1);
     }
     fn rows(&self) -> &[V] {
         let v = if self.active == "clipboard" {
@@ -390,6 +226,13 @@ impl Tools {
             .action(&format!("delta:{}", sign * delta), Instant::now());
     }
     pub fn wheel(&mut self, amount: f32) -> &'static str {
+        if self.mixer && self.drag.is_none() {
+            return match grid::wheel(&mut self.wheel_delta, amount) {
+                "page:prev" => "mixprev",
+                "page:next" => "mixnext",
+                _ => "",
+            };
+        }
         if self.drag.is_some()
             || !matches!(self.active.as_str(), "clipboard" | "brightness")
             || self.pages() < 2
@@ -424,7 +267,7 @@ impl Tools {
     }
     pub fn action(&mut self, cmd: &str, proxy: &Proxy) {
         let id = self.active.clone();
-        if self.audio() || matches!(id.as_str(), "Pad" | "Audio") {
+        if self.audio() {
             match cmd {
                 "out:mute" | "in:mic" if self.audio() => self.sound_action(cmd.into()),
                 "bluetooth" => {
@@ -433,6 +276,18 @@ impl Tools {
                 "privacy" => crate::sources::open_settings(windows::core::w!(
                     "ms-settings:privacy-microphone"
                 )),
+                "apps" if id == "volume" => {
+                    self.mixer = !self.mixer;
+                    self.page = 0;
+                    self.sound_action(if self.mixer { "apps:on" } else { "apps:off" }.into());
+                }
+                "mixprev" if self.mixer => self.page = self.page.saturating_sub(1),
+                "mixnext" if self.mixer => {
+                    self.page = (self.page + 1).min(self.mix_rows().len().saturating_sub(1) / 5)
+                }
+                key if self.mixer && key.starts_with("appmute:") => {
+                    self.sound_action(key.to_owned());
+                }
                 "mixer" => {
                     crate::sources::open_settings(windows::core::w!("ms-settings:apps-volume"))
                 }
@@ -461,13 +316,21 @@ impl Tools {
             "prev" => self.page = self.page.saturating_sub(1),
             "next" => self.page = (self.page + 1).min(self.pages() - 1),
             _ => {
-                if let Some(n) = cmd
+                if let Some(path) = self.clip_path(cmd) {
+                    self.clips["note"] = if super::extras::copy_file(path).is_ok() {
+                        json!("文件已复制")
+                    } else {
+                        json!("复制失败，请检查原文件")
+                    };
+                } else if let Some(row) = self.clip_row(cmd) {
+                    self.query_clipboard(Some(s(&row["id"]).into()), proxy);
+                } else if let Some(n) = cmd
                     .strip_prefix("copy:")
                     .and_then(|s| s.parse::<usize>().ok())
                     && id == "clipboard"
                     && let Some(row) = self.rows().get(n)
                 {
-                    self.query(&id, Some((s(&row["id"]).into(), 0)), proxy);
+                    self.query_clipboard(Some(s(&row["id"]).into()), proxy);
                 }
             }
         }
@@ -477,12 +340,26 @@ impl Tools {
             .strip_prefix("level:")
             .and_then(|n| n.parse::<usize>().ok())
         {
+            if self.mixer && i >= 2 && self.drag.is_none() {
+                self.mixer_target = self
+                    .mix_rows()
+                    .get(i - 2)
+                    .map(|row| s(&row["id"]).to_owned());
+            }
             self.drag = Some((i, (pos.clamp(0., 1.) * 100.).round() as u32));
         }
     }
     pub fn release(&mut self, proxy: &Proxy) {
         if self.audio() {
             if let Some((i, pct)) = self.drag.take() {
+                if i >= 2 {
+                    if self.mixer
+                        && let Some(target) = self.mixer_target.take()
+                    {
+                        self.sound_action(format!("appset:{pct}:{target}"));
+                    }
+                    return;
+                }
                 let key = if i == 0 { "out" } else { "in" };
                 self.sound_action(format!("{key}:level:{pct}"))
             }
@@ -495,7 +372,7 @@ impl Tools {
         {
             let key = s(&row["id"]).to_owned();
             self.lights["rows"][i]["level"] = json!(pct);
-            self.query("brightness", Some((key, pct)), proxy);
+            self.query_brightness(Some((key, pct)), proxy);
         }
     }
     pub fn toggle_timer(&mut self) {
@@ -507,23 +384,21 @@ impl Tools {
         json!({"text":self.timer.label(),"sub":self.timer.status(),"running":self.timer.start.is_some()})
     }
     pub fn samples(&self, p: &V, v: &mut V) {
-        if self.audio() {
-            if grid::has(p, "volume") {
-                for i in 0..2 {
-                    if !self.sound[i].is_object() {
-                        continue;
-                    }
-                    let mut row = self.sound[i].clone();
-                    if let Some((_, n)) = self.drag.filter(|(key, _)| *key == i) {
-                        row["text"] = json!(format!("{n}%"));
-                        row["progress"] = json!(n as f32 / 100.);
-                    }
-                    if i == 0 {
-                        row["input"] = v["volume"]["input"].clone();
-                        v["volume"] = row;
-                    } else {
-                        v["volume"]["input"] = row;
-                    }
+        if self.audio() && grid::has(p, "volume") {
+            for i in 0..2 {
+                if !self.sound[i].is_object() {
+                    continue;
+                }
+                let mut row = self.sound[i].clone();
+                if let Some((_, n)) = self.drag.filter(|(key, _)| *key == i) {
+                    row["text"] = json!(format!("{n}%"));
+                    row["progress"] = json!(n as f32 / 100.);
+                }
+                if i == 0 {
+                    row["input"] = v["volume"]["input"].clone();
+                    v["volume"] = row;
+                } else {
+                    v["volume"]["input"] = row;
                 }
             }
         }
@@ -550,822 +425,7 @@ impl Tools {
             v["brightness"] = json!({"levels":levels,"busy":self.light_job,"text":if rows.is_empty(){if self.light_job{"读取中…"}else{"点击检测"}}else{&label},"sub":format!("{} 块可控屏幕",rows.len())});
         }
     }
-    pub fn panel(&self, c: &mut Canvas, state: &V, pinned: bool) -> (f32, f32) {
-        let p = &state["o"];
-        let w = 374.;
-        let timer = self.active == "timer";
-        let clip = self.active == "clipboard";
-        let line = if clip { 45. } else { 76. };
-        let count = self
-            .rows()
-            .len()
-            .saturating_sub(self.page * self.limit())
-            .min(self.limit());
-        let h = if self.active == "Clock" {
-            276.
-        } else if self.active == "focus" {
-            330.
-        } else if self.active == "capture" {
-            192.
-        } else if self.active == "Audio" {
-            332. + 66.
-                * state["audio"]["items"]
-                    .as_array()
-                    .map_or(0, |a| a.len().saturating_sub(1)) as f32
-        } else if self.audio() {
-            266.
-        } else if self.active == "Pad" {
-            195.
-        } else if timer {
-            330.
-        } else {
-            if count == 0 {
-                153.
-            } else {
-                96. + line * count as f32 + if self.pages() > 1 { 36. } else { 0. }
-            }
-        };
-        c.font = selected_font(p);
-        crate::ui::panel_background(c, w, h, p);
-        c.hit([1., 1., w - 2., 51.], "drag");
-        if self.can_pin() {
-            crate::ui::pin(c, w - 119., pinned);
-        }
-        grid::badge(c, &self.active, 16., 13., 27., ACC);
-        c.text(
-            [52., 10., 180., 32.],
-            grid::name(&self.active),
-            15.,
-            WHITE,
-            true,
-            -1,
-        );
-        let icon = |c: &mut Canvas, x: f32, cmd: &str, g: char| {
-            let b = [x, 11., 31., 31.];
-            if inside(b, c.mouse) {
-                c.fill(b, 10., 0x24ffffff);
-            }
-            c.icon([x + 7., 18., 17., 17.], g, MUTED);
-            c.hit(b, cmd);
-        };
-        icon(c, w - 45., "close", '\u{e711}');
-        if !matches!(self.active.as_str(), "timer" | "focus") || grid::has(p, &self.active) {
-            icon(c, w - 82., "options", '\u{e713}');
-        }
-        if self.active == "Clock" {
-            self.draw_clock_panel(c, p);
-            return (w, h);
-        }
-        if self.active == "capture" {
-            for (i, (key, label, g, shortcut)) in [
-                ("snip", "截图", '\u{e722}', "Win + Shift + S"),
-                ("record", "录屏", '\u{e714}', "Win + Shift + R"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let x = 16. + i as f32 * 175.;
-                let b = [x, 67., 166., 82.];
-                c.boxed(
-                    b,
-                    12.,
-                    if inside(b, c.mouse) {
-                        0x35368ccb
-                    } else {
-                        0x161788d6
-                    },
-                    0x30ffffff,
-                );
-                c.icon([x + 30., 84., 21., 21.], g, ACC);
-                c.text([x + 62., 77., 76., 34.], label, 16., WHITE, true, -1);
-                c.text([x, 111., 166., 26.], shortcut, 11., MUTED, false, 0);
-                c.hit(b, key);
-            }
-            c.text(
-                [16., 152., w - 32., 32.],
-                "使用 Windows 截图工具选择区域",
-                12.,
-                MUTED,
-                false,
-                0,
-            );
-            return (w, h);
-        }
-        if self.audio() || matches!(self.active.as_str(), "Pad" | "Audio") {
-            self.device_panel(c, state, w, h);
-            return (w, h);
-        }
-        if self.active == "focus" {
-            Self::draw_focus(c, &state["samples"]["focus"]);
-            return (w, h);
-        }
-        if timer {
-            self.draw_timer(c, w);
-            return (w, h);
-        }
-        let (data, busy) = if clip {
-            (&self.clips, self.clip_job)
-        } else {
-            (&self.lights, self.light_job)
-        };
-        c.song_text(
-            [18., 58., w - 36., 24.],
-            if busy && (clip || count == 0) {
-                "正在同步…"
-            } else {
-                s(&data["note"])
-            },
-            12.,
-            MUTED,
-            false,
-        );
-        if count == 0 && !busy {
-            button(
-                c,
-                [16., 94., w - 32., 38.],
-                if clip {
-                    "clipSettings"
-                } else {
-                    "displaySettings"
-                },
-                if clip {
-                    "打开系统剪贴板设置"
-                } else {
-                    "打开系统显示设置"
-                },
-                false,
-            );
-        }
-        for j in 0..count {
-            let i = self.page * self.limit() + j;
-            let r = &self.rows()[i];
-            let y = 86. + line * j as f32;
-            let b = [15., y, w - 30., line - 6.];
-            c.fill(
-                b,
-                9.,
-                if inside(b, c.mouse) {
-                    0x2516a6fc
-                } else {
-                    0x0fffffff
-                },
-            );
-            if clip {
-                if let Some(image) = self.images.get(s(&r["id"])) {
-                    c.thumbnail([21., y + 3., 117., line - 12.], image);
-                    c.song_text(
-                        [149., y, w - 228., line - 5.],
-                        s(&r["name"]),
-                        12.,
-                        MUTED,
-                        false,
-                    );
-                } else {
-                    c.icon([26., y + 11., 15., 15.], '\u{e8c8}', ACC);
-                    c.song_text(
-                        [51., y, w - 130., line - 5.],
-                        s(&r["name"]),
-                        13.,
-                        WHITE,
-                        false,
-                    );
-                }
-                c.text([w - 76., y, 48., line - 5.], "复制", 12., ACC, true, 1);
-                if !busy {
-                    c.hit(b, format!("copy:{i}"))
-                }
-            } else {
-                c.icon(
-                    [27., y + 11., 16., 16.],
-                    if r["kind"] == "WMI" {
-                        '\u{e7f8}'
-                    } else {
-                        '\u{e7f4}'
-                    },
-                    ACC,
-                );
-                let current = r["level"].as_u64().unwrap_or_default().min(100) as u32;
-                let n = self
-                    .drag
-                    .filter(|(index, _)| *index == i)
-                    .map_or(current, |(_, n)| n);
-                c.song_text(
-                    [52., y + 4., w - 201., 28.],
-                    &format!("{}   ·   {}", s(&r["name"]), s(&r["kind"])),
-                    13.,
-                    WHITE,
-                    true,
-                );
-                c.text(
-                    [w - 109., y + 4., 54., 28.],
-                    &format!("{n}%"),
-                    13.,
-                    ACC,
-                    true,
-                    0,
-                );
-                for (x, key, text) in [(w - 132., "dim", "−"), (w - 47., "brighten", "+")] {
-                    let b = [x, y + 5., 24., 24.];
-                    let cmd = format!("{key}:{i}");
-                    if self.step_level(&cmd).is_some() {
-                        button(c, b, &cmd, text, false)
-                    } else {
-                        c.text(b, text, 13., MUTED, false, 0);
-                    }
-                }
-                c.fill([31., y + 43., w - 62., 5.], 2.5, 0x45ffffff);
-                let len = (w - 62.) * n as f32 / 100.;
-                c.fill([31., y + 43., len, 5.], 2.5, ACC);
-                c.fill([25. + len, y + 39.5, 12., 12.], 6., WHITE);
-                if !busy {
-                    c.hit([31., y + 31., w - 62., 29.], format!("level:{i}"))
-                }
-            }
-        }
-        if self.pages() > 1 {
-            button(c, [16., h - 39., 70., 28.], "prev", "上一页", false);
-            button(c, [w - 86., h - 39., 70., 28.], "next", "下一页", false);
-
-            c.text(
-                [91., h - 39., w - 182., 28.],
-                &format!("{} / {}", self.page + 1, self.pages()),
-                12.,
-                MUTED,
-                false,
-                0,
-            );
-        }
-        (w, h)
-    }
-    fn device_panel(&self, c: &mut Canvas, state: &V, w: f32, h: f32) {
-        let pad = self.active == "Pad";
-        let mut y = 65.;
-        if pad || self.active == "Audio" {
-            let key = if pad { "pad" } else { "audio" };
-            let items = state[key]["items"].as_array().filter(|a| a.len() > 1);
-            for v in items.map_or(std::slice::from_ref(&state[key]), |a| a.as_slice()) {
-                c.image([18., y, 53., 45.], key, None, 1.);
-                c.song_text(
-                    [84., y, w - 173., 23.],
-                    if items.is_some() {
-                        s(&v["name"])
-                    } else {
-                        super::device_name(&state["o"], v, pad)
-                    },
-                    15.,
-                    WHITE,
-                    true,
-                );
-                let info = ["status", "mode", "link"]
-                    .iter()
-                    .map(|k| s(&v[*k]))
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                c.song_text([84., y + 23., w - 112., 21.], &info, 12., MUTED, false);
-                let level = v["pct"]
-                    .as_u64()
-                    .map(|n| format!("{n}%"))
-                    .unwrap_or_else(|| {
-                        v["level"]
-                            .as_u64()
-                            .and_then(|i| ["空", "低", "中", "满"].get(i as usize))
-                            .unwrap_or(&"—")
-                            .to_string()
-                    });
-                c.text([w - 91., y, 72., 25.], &level, 18., ACC, true, 1);
-                y += 66.;
-            }
-        }
-        if self.audio() {
-            for (i, (title, key)) in [("系统默认输出", "out:mute"), ("系统默认麦克风", "in:mic")]
-                .iter()
-                .enumerate()
-            {
-                let v = &self.sound[i];
-                let muted = v["muted"] == true;
-                c.boxed([15., y, w - 30., 67.], 12., 0x11ffffff, 0x12ffffff);
-                c.icon(
-                    [27., y + 10., 14., 14.],
-                    if i == 0 { '\u{e767}' } else { '\u{e720}' },
-                    ACC,
-                );
-                c.text([49., y + 3., 130., 30.], title, 13., WHITE, true, -1);
-                if let Some(value) = v["level"].as_u64() {
-                    let n = self
-                        .drag
-                        .filter(|(k, _)| *k == i)
-                        .map_or(value as u32, |(_, pct)| pct);
-                    c.text(
-                        [w - 177., y + 3., 63., 30.],
-                        &format!("{n}%"),
-                        13.,
-                        ACC,
-                        true,
-                        1,
-                    );
-                    button(
-                        c,
-                        [w - 101., y + 5., 76., 25.],
-                        key,
-                        if muted { "取消静音" } else { "静音" },
-                        muted,
-                    );
-                    let len = (w - 62.) * n as f32 / 100.;
-                    c.fill([31., y + 45., w - 62., 5.], 2.5, LINE);
-                    c.fill(
-                        [31., y + 45., len, 5.],
-                        2.5,
-                        if muted { MUTED } else { ACC },
-                    );
-                    c.fill([25. + len, y + 41.5, 12., 12.], 6., WHITE);
-                    c.hit([31., y + 33., w - 62., 30.], format!("level:{i}"));
-                } else {
-                    c.text(
-                        [28., y + 31., 220., 27.],
-                        if self.sound.is_null() {
-                            "读取中…"
-                        } else {
-                            "设备不可用"
-                        },
-                        12.,
-                        MUTED,
-                        false,
-                        -1,
-                    );
-                }
-                y += 74.;
-            }
-        }
-        if self.active == "volume" {
-            for (i, (cmd, label)) in [
-                ("mixer", "音量合成器"),
-                ("privacy", "麦克风权限"),
-                ("sound", "系统声音"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                button(
-                    c,
-                    [18. + i as f32 * 115., h - 43., 108., 30.],
-                    cmd,
-                    label,
-                    false,
-                );
-            }
-            return;
-        }
-        let (cmd, label) = ("bluetooth", "蓝牙设备");
-        button(c, [18., h - 43., 164., 30.], cmd, label, false);
-        button(
-            c,
-            [w - 182., h - 43., 164., 30.],
-            "sound",
-            "系统声音",
-            false,
-        );
-    }
 }
-pub fn draw(c: &mut Canvas, v: View) {
-    let View {
-        id,
-        data,
-        w,
-        h,
-        fg,
-        accent,
-        ..
-    } = v;
-    let sample = &data["samples"][id];
-    let wide = grid::single_row(&data["o"], w);
-    if id == "clipboard" {
-        let filter = match data["o"]["ClipType"].as_u64() {
-            Some(1) => "仅文字",
-            Some(2) => "仅图片",
-            _ => "全部类型",
-        };
-        let ink = accent & 0xffffff;
-        let b = [0., 0., w, h];
-        c.hit(b, "expand:clipboard");
-
-        if wide {
-            grid::badge(c, id, 0., (h - 30.) / 2., 30., accent);
-            c.text([39., 0., 55., h], "剪贴板", 14., fg, true, -1);
-            c.fill(
-                [97., (h - 15.) / 2., 1., 15.],
-                0.,
-                (fg & 0xffffff) | 0x49000000,
-            );
-            c.text(
-                [108., 0., w - 210., h],
-                filter,
-                11.5,
-                (fg & 0xffffff) | 0xc9000000,
-                false,
-                -1,
-            );
-        } else {
-            grid::badge(c, id, 0., 0., 22., accent);
-            c.text([29., 0., w - 96., 22.], "剪贴板", 13., accent, true, -1);
-            c.text([w - 65., 0., 65., 22.], filter, 11.5, fg, false, 1);
-        }
-        let button = if wide {
-            [w - 94., (h - 32.) / 2., 94., 32.]
-        } else {
-            [0., 29., w, 34.]
-        };
-        c.hit(button, "clipboard_history");
-        let [x, y, width, height] = button;
-        c.boxed(button, 10., ink | 0x22000000, ink | 0x54000000);
-        c.icon(
-            [x + width * 0.5 - 35., y + (height - 15.) / 2., 15., 15.],
-            '\u{e81c}',
-            accent,
-        );
-        c.text(
-            [x + width * 0.5 - 14., y, 55., height],
-            "查看历史",
-            12.,
-            accent,
-            true,
-            -1,
-        );
-        return;
-    }
-    grid::badge(c, id, 0., 0., 22., accent);
-    c.song_text([29., 0., w - 30., 22.], grid::name(id), 13., accent, true);
-    if id == "capture" {
-        c.hit([0., 0., w, 24.], "expand:capture");
-        let mut entries = [("snip", "截图", '\u{e722}'), ("record", "录屏", '\u{e714}')];
-        if data["o"]["RecordFirst"] == true {
-            entries.reverse();
-        }
-        for (i, (key, title, g)) in entries.into_iter().enumerate() {
-            let y = 29.;
-            let width = (w - 7.) * 0.5;
-            let x = i as f32 * (width + 7.);
-            c.boxed(
-                [x, y, width, 34.],
-                10.,
-                (accent & 0xffffff) | 0x22000000,
-                (accent & 0xffffff) | 0x45000000,
-            );
-            c.icon([x + width * 0.5 - 26., y + 10., 15., 15.], g, accent);
-            c.text(
-                [x + width * 0.5 - 3., y, 42., 34.],
-                title,
-                13.,
-                fg,
-                true,
-                -1,
-            );
-            c.hit([x, y, width, 34.], key);
-        }
-        return;
-    }
-    if id == "timer" {
-        c.hit([0., 0., w, h], "expand:timer");
-        if wide {
-            c.text([0., 23., 138., 36.], s(&sample["text"]), 22., fg, true, -1);
-            c.text(
-                [141., 23., w - 210., 36.],
-                s(&sample["sub"]),
-                12.,
-                fg,
-                false,
-                0,
-            );
-        } else {
-            c.text(
-                [0., 24., w - 57., 27.],
-                s(&sample["text"]),
-                18.,
-                fg,
-                true,
-                -1,
-            );
-            c.text(
-                [0., 49., w - 50., 18.],
-                s(&sample["sub"]),
-                11.,
-                fg,
-                false,
-                -1,
-            );
-        }
-        let b = if wide {
-            [w - 64., 25., 64., 32.]
-        } else {
-            [w - 51., 28., 51., 30.]
-        };
-        c.boxed(
-            b,
-            9.,
-            (accent & 0xffffff) | 0x34000000,
-            (accent & 0xffffff) | 0x54000000,
-        );
-        c.text(
-            b,
-            if sample["running"] == true {
-                "暂停"
-            } else if sample["sub"] == "已暂停" {
-                "继续"
-            } else {
-                "开始"
-            },
-            12.,
-            accent,
-            true,
-            0,
-        );
-        c.hit(b, "timer_toggle");
-        return;
-    }
-    if wide
-        && id == "brightness"
-        && let Some(levels) = sample["levels"].as_array().filter(|a| !a.is_empty())
-    {
-        let busy = sample["busy"] == true;
-        c.hit([0., 0., w, 23.], "expand:brightness");
-        c.text(
-            [110., 0., w - 110., 22.],
-            if busy {
-                "同步中…"
-            } else {
-                s(&sample["sub"])
-            },
-            11.,
-            fg,
-            false,
-            1,
-        );
-        let gap = 16.;
-        let pitch = (w + gap) / levels.len() as f32;
-        for (i, n) in levels.iter().enumerate() {
-            let x = i as f32 * pitch;
-            let width = pitch - gap;
-            let n = n.as_u64().unwrap_or_default().min(100);
-            c.text(
-                [x, 25., width * 0.5, 21.],
-                &format!("屏 {}", i + 1),
-                12.,
-                fg,
-                false,
-                -1,
-            );
-            c.text(
-                [x + width * 0.5, 25., width * 0.5, 21.],
-                &format!("{n}%"),
-                14.,
-                fg,
-                true,
-                1,
-            );
-            let len = width - 12.;
-            let fill = len * n as f32 / 100.;
-            c.fill([x + 6., 56., len, 5.], 2.5, (fg & 0xffffff) | 0x44000000);
-            if fill > 0. {
-                c.fill([x + 6., 56., fill, 5.], 2.5, accent);
-            }
-            c.fill([x + fill, 52.5, 12., 12.], 6., fg);
-            if !busy {
-                c.hit([x + 6., 45., len, 28.], format!("level:{i}"));
-            }
-        }
-        return;
-    }
-    if wide && id == "brightness" {
-        let label = s(&sample["text"]);
-        c.text(
-            [0., 23., w * 0.63, 30.],
-            if label.is_empty() {
-                "点击展开"
-            } else {
-                label
-            },
-            16.,
-            fg,
-            true,
-            -1,
-        );
-        c.text(
-            [w * 0.64, 23., w * 0.36, 30.],
-            s(&sample["sub"]),
-            12.,
-            fg,
-            false,
-            1,
-        );
-        c.hit([0., 0., w, h], "expand:brightness");
-        return;
-    }
-    let (title, sub) = (s(&sample["text"]), s(&sample["sub"]));
-    c.song_text(
-        [1., 23., w - 1., 25.],
-        if title.is_empty() {
-            "点击展开"
-        } else {
-            title
-        },
-        16.,
-        fg,
-        true,
-    );
-    c.song_text(
-        [1., 48., w - 1., 19.],
-        sub,
-        11.5,
-        (fg & 0xffffff) | 0xcc000000,
-        false,
-    );
-    c.hit([0., 0., w, h], format!("expand:{id}"));
-}
-#[test]
-fn timer_pause_resume_and_reset() {
-    let mut t = Timer::default();
-    let start = Instant::now();
-    t.action("toggle", start);
-    t.action("toggle", start + Duration::from_secs(10));
-    assert_eq!(t.elapsed.as_secs(), 10);
-    t.action("toggle", start + Duration::from_secs(100));
-    assert_eq!(t.elapsed(start + Duration::from_secs(101)).as_secs(), 11);
-    t.action("reset", start);
-    t.action("delta:-3600", start);
-    assert_eq!(t.duration, 1);
-    t.action("watch", start);
-    assert!(t.watch && t.elapsed.is_zero());
-}
-#[test]
-fn closing_panel_discards_history_and_late_replies() {
-    let mut tools = Tools {
-        active: "clipboard".into(),
-        ..Default::default()
-    };
-    tools.receive(
-        true,
-        0,
-        json!({"rows":[{"name":"demo","id":"test"}]}),
-        Default::default(),
-    );
-    assert_eq!(tools.rows().len(), 1);
-    tools.close();
-    tools.active = "clipboard".into();
-    tools.receive(
-        true,
-        0,
-        json!({"rows":[{"name":"old"}]}),
-        Default::default(),
-    );
-    assert!(tools.rows().is_empty());
-}
-#[test]
-fn independent_slider_preview() {
-    let mut tools = Tools {
-        active: "brightness".into(),
-        ..Default::default()
-    };
-    tools.slide("level:1", 0.53);
-    assert_eq!(tools.drag, Some((1, 53)));
-    tools.slide("level:0", 1.2);
-    assert_eq!(tools.drag, Some((0, 100)));
-    tools.close();
-    assert!(tools.drag.is_none());
-}
-
-#[test]
-fn shared_audio_during_drag_and_external_changes() {
-    let mut t = Tools::default();
-    t.active = "volume".into();
-    let mut p = crate::config::defaults();
-    p["Grid"]["sets"][0] = json!(["Audio", "volume"]);
-    let mut s = json!({});
-    assert!(t.audio_reply(0, json!([{"text":"41%"},{"text":"18%"}])));
-    t.samples(&p, &mut s);
-    assert_eq!(s["volume"]["text"], "41%");
-    t.slide("level:0", 0.68);
-    t.samples(&p, &mut s);
-    assert_eq!(s["volume"]["text"], "68%");
-    assert_eq!(s["volume"]["input"]["text"], "18%");
-    t.active = "Audio".into();
-    t.slide("level:1", 0.37);
-    t.samples(&p, &mut s);
-    assert_eq!(s["volume"]["input"]["text"], "37%");
-    assert_eq!(s["volume"]["text"], "41%");
-    t.close();
-    assert!(!t.audio_reply(0, json!([])));
-}
-
-#[test]
-fn quick_timer_starts_and_keeps_running() {
-    let mut t = Timer::default();
-    let at = Instant::now();
-    t.action("quick:3", at);
-    t.action("quick:15", at);
-    assert_eq!(t.seconds(at + Duration::from_secs(1)), 179);
-}
-
-#[test]
-fn extend_countdown_keeps_elapsed_time() {
-    let mut t = Timer::default();
-    let a = Instant::now();
-    t.action("toggle", a);
-    let b = a + Duration::from_secs(103);
-    assert_eq!(t.seconds(b), 197);
-    t.action("extend", b);
-    assert_eq!(t.seconds(b), 257);
-    t.action("toggle", b);
-    assert_eq!(t.seconds(b + Duration::from_secs(5)), 257);
-}
-#[test]
-fn lap_navigation_excludes_pause() {
-    let mut t = Timer::default();
-    let a = Instant::now();
-    t.action("watch", a);
-    for (cmd, ms) in [
-        ("toggle", 0),
-        ("lap", 1200),
-        ("toggle", 1500),
-        ("toggle", 3000),
-        ("lap", 4000),
-    ] {
-        t.action(cmd, a + Duration::from_millis(ms));
-    }
-    assert_eq!(t.laps[1] - t.laps[0], Duration::from_millis(1300));
-    t.action("older", a);
-    assert_eq!(t.lap_index, 0);
-    t.action("newer", a);
-    assert_eq!(t.lap_index, 1);
-    t.action("reset", a);
-    assert!(t.laps.is_empty());
-}
-#[test]
-fn desktop_light_drag_only_previews_selected_display() {
-    let mut t = Tools {
-        lights: json!({"rows":[{"level":70},{"level":29}]}),
-        ..Default::default()
-    };
-    let mut p = crate::config::defaults();
-    p["Grid"]["sets"][0] = json!(["brightness"]);
-    let mut v = json!({});
-    t.slide("level:1", 0.68);
-    t.samples(&p, &mut v);
-    assert_eq!(v["brightness"]["levels"], json!([70, 68]));
-    t.drag = None;
-    t.samples(&p, &mut v);
-    assert_eq!(v["brightness"]["levels"], json!([70, 29]));
-}
-#[test]
-fn level_step_bounds_and_busy() {
-    let mut p = Tools {
-        active: "brightness".into(),
-        lights: json!({"rows":[{"level":98},{"level":2}]}),
-        ..Default::default()
-    };
-    assert_eq!(p.step_level("brighten:0"), Some((0, 100)));
-    assert_eq!(p.step_level("dim:1"), Some((1, 0)));
-    assert_eq!(p.step_level("dim:2"), None);
-    p.light_job = true;
-    assert_eq!(p.step_level("dim:1"), None);
-}
-#[test]
-fn clipboard_wheel_stops_at_ends() {
-    let mut p = Tools {
-        active: "clipboard".into(),
-        clips: json!({"rows":[1,2,3,4,5,6,7]}),
-        ..Default::default()
-    };
-    assert_eq!(p.wheel(1.), "");
-    assert_eq!(p.wheel(-0.5), "");
-    assert_eq!(p.wheel(-0.5), "next");
-    p.page = 1;
-    assert_eq!(p.wheel(-1.), "");
-    assert_eq!(p.wheel(1.), "prev");
-}
-
-#[test]
-fn pin_only_long_lived_tools() {
-    let mut tools = Tools::default();
-    for id in ["focus", "timer", "clipboard", "Pad", "volume", "Audio"] {
-        tools.active = id.into();
-        assert!(tools.can_pin());
-    }
-    for id in ["brightness", "capture", "Weather", "Media"] {
-        tools.active = id.into();
-        assert!(!tools.can_pin());
-    }
-}
-#[test]
-fn closing_timer_does_not_stop_it() {
-    let mut tools = Tools::default();
-    let start = Instant::now();
-    tools.timer.action("toggle", start);
-    tools.close();
-    assert_eq!(
-        tools
-            .timer
-            .elapsed(start + Duration::from_secs(7))
-            .as_secs(),
-        7
-    );
-}
+mod desktop;
+mod panels;
+pub use desktop::draw;

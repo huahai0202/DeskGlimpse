@@ -4,14 +4,7 @@ use crate::{
     weather::KINDS,
     *,
 };
-fn plan(
-    p: &V,
-    saved: &V,
-    visible: bool,
-    preview: bool,
-    audio: &V,
-    pad: &V,
-) -> Vec<(&'static str, i64)> {
+fn plan(p: &V, saved: &V, visible: bool, preview: bool, audio: &V) -> Vec<(&'static str, i64)> {
     let mut jobs = Vec::new();
     if visible && p["Tone"] == "自动" {
         jobs.push(("tone", 60));
@@ -28,13 +21,6 @@ fn plan(
                     } else {
                         0
                     }),
-            )),
-            Source::Pad if visible => jobs.push((
-                "pad",
-                p["PadSeconds"]
-                    .as_i64()
-                    .unwrap_or(5)
-                    .max(if pad["status"] == "未连接" { 15 } else { 0 }),
             )),
             Source::Media if visible => jobs.push(("media", 3)),
             Source::Weather if !saved["ProtectedKey"].is_null() => {
@@ -79,7 +65,6 @@ impl App {
             self.lyric_cache.clear();
             self.due.remove("audio");
             self.due.remove("media");
-            self.due.remove("pad");
             if t - self.manual
                 >= if self.w.data.contains_key("current") {
                     30
@@ -94,7 +79,7 @@ impl App {
             }
         }
         let visible = self.visible || self.views[SETTINGS].is_some();
-        let schedule = scheduler::plan(&self.p, p, visible, self.changed(), &self.audio, &self.pad);
+        let schedule = scheduler::plan(&self.p, p, visible, self.changed(), &self.audio);
         for (k, seconds) in schedule {
             if self.busy.contains(k) || self.due.get(k).is_some_and(|due| *due > t) {
                 continue;
@@ -132,7 +117,6 @@ impl App {
             thread::spawn(move || {
                 let r = std::panic::catch_unwind(|| match k {
                     "audio" => Ok(devices::audio()),
-                    "pad" => Ok(devices::pad()),
                     "tone" => Ok(json!(desktop::light(bounds, location))),
                     "preview" => weather::fetch(&options, "current"),
                     _ => weather::fetch(&options, k),
@@ -160,7 +144,6 @@ impl App {
         self.busy.remove(k);
         let owner = match k {
             "audio" => "Audio",
-            "pad" => "Pad",
             "tone" => "",
             _ => "Weather",
         };
@@ -170,14 +153,6 @@ impl App {
         }
         match k {
             "audio" => self.audio = r.unwrap_or(json!({"status":"读取失败"})),
-            "pad" => {
-                let next = r.unwrap_or(json!({"status":"状态未知"}));
-                if self.pad_filter.hold(&self.pad, &next, Instant::now()) {
-                    self.due.insert("pad", now() + 3);
-                } else {
-                    self.pad = next;
-                }
-            }
             "tone" => self.light = r == Ok(json!(true)),
             _ => {
                 if k == "current" {
@@ -215,13 +190,12 @@ mod tests {
     fn native_jobs_follow_membership_and_visibility() {
         let mut p = config::defaults();
         p["ProtectedKey"] = json!("dummy");
-        let jobs = |p: &V, visible| plan(p, p, visible, false, &V::Null, &V::Null);
+        let jobs = |p: &V, visible| plan(p, p, visible, false, &V::Null);
         for c in components::CATALOG {
             p["Grid"]["sets"][0] = json!([c.id]);
             let task = jobs(&p, true);
             match c.source {
                 Source::Audio => assert_eq!(task, [("audio", 15)]),
-                Source::Pad => assert_eq!(task, [("pad", 5)]),
                 Source::Media => assert_eq!(task, [("media", 3)]),
                 Source::Weather => assert!(task.contains(&("current", 900))),
                 _ => assert!(task.is_empty(), "{}", c.id),

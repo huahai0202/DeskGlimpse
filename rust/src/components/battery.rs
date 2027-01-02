@@ -83,97 +83,34 @@ fn audio_paging() {
     assert!(!p.multiple());
 }
 
-pub(super) fn draw(
-    c: &mut Canvas,
-    super::View {
+pub(super) fn draw(c: &mut Canvas, view: super::View) {
+    let super::View {
         data,
         id,
         w,
         frame,
         fg: col,
         ..
-    }: super::View,
-) {
-    let key = if id == "Pad" { "pad" } else { "audio" };
+    } = view;
     c.hit([0., 0., w, 68.], format!("expand:{id}"));
-    if key == "audio"
-        && let Some(items) = data[key]["items"].as_array().filter(|a| a.len() > 1)
-    {
-        let page = data["audioPage"].as_u64().unwrap_or(0) as usize % items.len();
-        battery(
-            c,
-            &items[page],
-            key,
-            [0., 4., w],
-            col,
-            frame,
-            &data["o"],
-            Some((page, items.len())),
-        );
-        return;
-    }
-    battery(
-        c,
-        &data[key],
-        key,
-        [0., 4., w],
-        col,
-        frame,
-        &data["o"],
-        None,
-    );
-}
-pub fn device_name<'a>(o: &'a V, v: &'a V, pad: bool) -> &'a str {
-    let custom = s(&o[if pad { "PadName" } else { "AudioName" }]).trim();
-    if !custom.is_empty() {
-        custom
-    } else if pad {
-        "黑武士4"
-    } else {
-        v["name"]
-            .as_str()
-            .filter(|x| !x.is_empty())
-            .unwrap_or("蓝牙耳机")
-    }
-}
-fn battery(
-    c: &mut Canvas,
-    v: &V,
-    k: &str,
-    [x, y, w]: [f32; 3],
-    col: u32,
-    frame: usize,
-    o: &V,
-    page: Option<(usize, usize)>,
-) {
-    let pad = k == "pad";
+    let audio = &data["audio"];
+    let (v, page) = match audio["items"].as_array().filter(|items| items.len() > 1) {
+        Some(items) => {
+            let index = data["audioPage"].as_u64().unwrap_or(0) as usize % items.len();
+            (&items[index], Some((index, items.len())))
+        }
+        None => (audio, None),
+    };
+    let o = &data["o"];
+    let (x, y) = (0., 4.);
     let pct = v["pct"].as_i64();
     let lvl = v["level"].as_u64();
     let status = s(&v["status"]);
-    let mode = if o["ShowMode"] == true {
-        s(&v["mode"])
-    } else {
-        ""
-    };
-    let link = s(&v["link"]);
-    let subtitle = if pad && !mode.is_empty() && v["online"] == true {
-        let detail = match status {
-            "已连接" => link,
-            _ => status,
-        };
-        if detail.is_empty() {
-            mode.to_owned()
-        } else {
-            format!("{mode} · {detail}")
-        }
-    } else {
-        status.to_owned()
-    };
     let online = v["online"] == true;
     let name = if page.is_some() {
         s(&v["name"])
     } else {
-        device_name(o, v, pad)
+        device_name(o, v)
     };
     if let Some((i, count)) = page {
         c.text(
@@ -198,12 +135,8 @@ fn battery(
             _ => 0xff73d7ff,
         }
     };
-    let opacity = c.meter(
-        2 + pad as usize,
-        if online { 1. } else { 0.45 },
-        o["Motion"] == true,
-    );
-    c.image([x, y, 49., 41.], k, None, opacity);
+    let opacity = c.meter(2, if online { 1. } else { 0.45 }, o["Motion"] == true);
+    c.image([x, y, 49., 41.], "audio", None, opacity);
     c.text([x + 58., y, w - 117., 20.], name, 15., col, true, -1);
     if status == "充电中" {
         c.icon([x + 55., y + 23., 13., 13.], '\u{e945}', accent);
@@ -217,8 +150,8 @@ fn battery(
     }
     c.text(
         [x + 71., y + 20., w - 126., 20.],
-        &subtitle,
-        if pad && !mode.is_empty() { 11. } else { 12. },
+        status,
+        12.,
         if pct.is_some_and(|i| i <= 20) {
             accent
         } else {
@@ -235,14 +168,7 @@ fn battery(
     if page.is_some() {
         c.text([x + w - 53., y + 2., 53., 36.], &val, 22., accent, true, 1);
     } else {
-        c.rolling(
-            pad as usize,
-            [x + w - 53., y + 2., 53., 36.],
-            &val,
-            22.,
-            col,
-            1,
-        );
+        c.rolling(0, [x + w - 53., y + 2., 53., 36.], &val, 22., col, 1);
     }
     let bar = [x + 3., y + 54., w - 3., 5.];
     c.fill([bar[0] - 1., bar[1] - 1., w - 1., 7.], 3.5, 0x6506111f);
@@ -253,10 +179,10 @@ fn battery(
         .clamp(0., 1.);
     let unknown = pct.is_none() && lvl.is_none();
     let width = if unknown {
-        c.reset_meter(pad as usize);
+        c.reset_meter(0);
         bar[2]
     } else {
-        let width = bar[2] * c.meter(pad as usize, f, page.is_none() && o["Motion"] == true);
+        let width = bar[2] * c.meter(0, f, page.is_none() && o["Motion"] == true);
         c.fill([bar[0], bar[1], width, 5.], 2.5, accent);
         width
     };
@@ -277,5 +203,17 @@ fn battery(
                 );
             }
         }
+    }
+}
+
+pub fn device_name<'a>(o: &'a V, v: &'a V) -> &'a str {
+    let custom = s(&o["AudioName"]).trim();
+    if !custom.is_empty() {
+        custom
+    } else {
+        v["name"]
+            .as_str()
+            .filter(|x| !x.is_empty())
+            .unwrap_or("蓝牙耳机")
     }
 }

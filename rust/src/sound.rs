@@ -16,18 +16,32 @@ fn endpoint(input: bool) -> Result<IMMDevice> {
 pub fn volume(input: bool, command: &str) -> Result<V> {
     unsafe {
         let control: IAudioEndpointVolume = endpoint(input)?.Activate(CLSCTX_ALL, None)?;
-        let step = command.split_once(':').and_then(|(_,v)| v.parse::<u8>().ok()).unwrap_or(5).clamp(1,20) as f32 / 100.;
+        let step = command
+            .split_once(':')
+            .and_then(|(_, v)| v.parse::<u8>().ok())
+            .unwrap_or(5)
+            .clamp(1, 20) as f32
+            / 100.;
         match command {
             "mic" | "mute" => control.SetMute(!control.GetMute()?.as_bool(), null())?,
-            cmd if matches!(cmd,"up"|"down") || cmd.starts_with("up:") || cmd.starts_with("down:") => control.SetMasterVolumeLevelScalar(
-                (control.GetMasterVolumeLevelScalar()?
-                    + if command.starts_with("up") { step } else { -step })
-                .clamp(0., 1.),
-                null(),
-            )?,
-            _ if command.starts_with("level:")=>{
-                if let Ok(level)=command[6..].parse::<u8>() {
-                    control.SetMasterVolumeLevelScalar(level.min(100) as f32/100.,null())?;
+            cmd if matches!(cmd, "up" | "down")
+                || cmd.starts_with("up:")
+                || cmd.starts_with("down:") =>
+            {
+                control.SetMasterVolumeLevelScalar(
+                    (control.GetMasterVolumeLevelScalar()?
+                        + if command.starts_with("up") {
+                            step
+                        } else {
+                            -step
+                        })
+                    .clamp(0., 1.),
+                    null(),
+                )?
+            }
+            _ if command.starts_with("level:") => {
+                if let Ok(level) = command[6..].parse::<u8>() {
+                    control.SetMasterVolumeLevelScalar(level.min(100) as f32 / 100., null())?;
                 }
             }
             _ => {}
@@ -137,10 +151,22 @@ impl Meter {
     }
 }
 
-pub fn panel_state(op:&str)->V{
-    let initialized=unsafe{CoInitializeEx(None,COINIT_MULTITHREADED).is_ok()};
-    if !initialized{return V::Null}
-    let state=json!([volume(false,op.strip_prefix("out:").unwrap_or("")).ok(),volume(true,op.strip_prefix("in:").unwrap_or("")).ok()]);
-    unsafe{CoUninitialize()};
+mod mixer;
+pub fn panel_state(op: &str, apps: bool) -> V {
+    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+    if !initialized {
+        return V::Null;
+    }
+    let mut state = json!([
+        volume(false, op.strip_prefix("out:").unwrap_or("")).ok(),
+        volume(true, op.strip_prefix("in:").unwrap_or("")).ok()
+    ]);
+    if apps {
+        state
+            .as_array_mut()
+            .unwrap()
+            .push(mixer::sessions(op).unwrap_or_default());
+    }
+    unsafe { CoUninitialize() };
     state
 }
