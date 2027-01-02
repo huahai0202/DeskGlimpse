@@ -95,41 +95,32 @@ pub(super) fn draw(
         ["一", "二", "三", "四", "五", "六", "日"][now.weekday().num_days_from_monday() as usize]
     );
     if w >= 240. {
-        let split = w * 0.66;
-        let time = [0., 0., split, h];
-        let date = [split, 0., w - split, h];
-        c.hit(time, "expand:Clock");
-        c.hit(date, "calendar");
-        let size = match (short, seconds) {
-            (true, true) => split / 7.2,
-            (false, false) => split / 3.2,
-            _ => split / 5.2,
-        };
-        c.text(
-            [2., 0., split - 10., h],
-            &now.format(format).to_string(),
-            size.min(47.),
-            col,
-            true,
-            0,
-        );
-        c.fill(
-            [split, 12., 1., h - 24.],
-            0.5,
-            (col & 0xffffff) | 0x55000000,
-        );
-        c.text(
-            [split + 5., y + 6., w - split - 8., 25.],
-            &date_text,
-            16.,
-            col,
-            true,
-            0,
+        let split = h - 25.;
+        c.hit([0., 0., w, split], "expand:Clock");
+        c.hit([0., split, w, h - split], "calendar");
+        let mid = w * 0.5;
+        let display = now.format(format).to_string();
+        let size = if short && seconds { 32. } else { 38. };
+        c.clock_line([0., 0., w, split], &display, size, col, 0);
+        let label = format!("{date_text}  ·  {weekday}");
+        let text_w = c.label_width(&label, 14.).min(w - 46.);
+        let start = mid - (text_w + 23.) * 0.5;
+        let center = split + 13.;
+        let rule = (start - 14.).max(0.);
+        let tint = (col & 0xffffff) | 0x39_000000;
+        if rule > 12. {
+            c.fill([0., center, rule, 1.], 0.5, tint);
+            c.fill([w - rule, center, rule, 1.], 0.5, tint);
+        }
+        c.icon(
+            [start, center - 7.5, 16., 15.],
+            '\u{e787}',
+            if dark { 0xff005a80 } else { ACC },
         );
         c.text(
-            [split + 5., y + 31., w - split - 8., 22.],
-            &weekday,
-            13.,
+            [start + 23., split + 1., text_w, 24.],
+            &label,
+            14.,
             col,
             true,
             0,

@@ -806,17 +806,47 @@ impl Canvas {
         }
         self.text(b, &best, size, col, bold, -1);
     }
+    fn fitted_line(
+        &mut self,
+        s: &str,
+        size: f32,
+        width: f32,
+        bold: bool,
+    ) -> (IDWriteTextLayout, DWRITE_TEXT_METRICS) {
+        let z = self.tr[2];
+        let (mut l, mut m) = self.layout(s, size * z, width * z, bold, false);
+        if m.width > width * z {
+            let n = (size * width * z / m.width).max(size * 0.72);
+            (l, m) = self.layout(s, n * z, width * z, bold, false)
+        }
+        (l, m)
+    }
+    pub fn label_width(&mut self, text: &str, size: f32) -> f32 {
+        let z = self.tr[2];
+        self.layout(text, size * z, 4096., true, false).1.width / z + 1.
+    }
+    // DirectWrite advance widths include side bearings. Align the visible glyph edges.
+    pub fn clock_line(&mut self, mut b: Box4, text: &str, size: f32, col: u32, align: i32) {
+        let z = self.tr[2];
+        let (layout, m) = self.fitted_line(text, size, b[2], true);
+        let width = m.width / z;
+        if let Ok(ink) = unsafe { layout.GetOverhangMetrics() } {
+            let first = -ink.left / z;
+            let last = b[2] + ink.right / z;
+            if last > first && last - first <= b[2] + 2. {
+                let t = (align + 1) as f32 * 0.5;
+                b[0] += t * (width - last) - (1. - t) * first;
+            }
+        }
+        self.text(b, text, size, col, true, align);
+    }
     pub fn text(&mut self, b: Box4, s: &str, size: f32, col: u32, bold: bool, align: i32) {
         if s.is_empty() || b[2] <= 1. {
             return;
         }
         let r = self.rect(b);
         let z = self.tr[2];
-        let (mut l, mut m) = self.layout(s, size * z, b[2] * z, bold, false);
-        if m.width > b[2] * z {
-            let n = (size * b[2] * z / m.width).max(size * 0.72);
-            (l, m) = self.layout(s, n * z, b[2] * z, bold, false)
-        }
+        let (l, m) = self.fitted_line(s, size, b[2], bold);
         let dx = (r.right - r.left - m.width).max(0.) * (align + 1) as f32 * 0.5;
         let y = r.top + (b[3] * z - m.height) / 2.;
         unsafe {

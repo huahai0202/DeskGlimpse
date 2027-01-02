@@ -2702,8 +2702,13 @@ fn component_inspector_render() {
         let hit = focus.c.hits.iter().find(|h| h.cmd == cmd).unwrap();
         assert!((hit.b[2] - 344.).abs() < 0.1);
     }
-    for (x, cmd) in [(20., "expand:Clock"), (325., "calendar")] {
-        focus.c.mouse = (x, 32.);
+    for (x, y, cmd) in [
+        (172., 21., "expand:Clock"),
+        (102., 60., "calendar"),
+        (172., 60., "calendar"),
+        (242., 60., "calendar"),
+    ] {
+        focus.c.mouse = (x, y);
         assert_eq!(focus.c.hovered().unwrap().cmd, cmd);
     }
     focus.c.end(&focus.window).unwrap();
@@ -2711,6 +2716,48 @@ fn component_inspector_render() {
         focus
             .c
             .export_test_frame(&std::path::Path::new(&dir).join("Single.png"));
+    }
+    let mut column = snap.clone();
+    column["o"]["Grid"]["sets"][0] = json!(["Clock", "Weather", "net", "days"]);
+    column["o"]["Grid"]["style"][0]["days"] = json!({"bgOpacity":5});
+    column["samples"] = json!({"net":{"text":"↓ 12 KB/s   ↑ 0 KB/s","bars":[0.1,0.2,0.12,0.4,0.2,0.1]},"days":{"title":"初期答辩","text":"还有 1 天","sub":"2027-01-03"}});
+    focus.c.begin(&focus.window).unwrap();
+    focus.c.mouse = (-1., -1.);
+    grid::draw(Some(&mut focus.c), &column, 0, false);
+    focus.c.end(&focus.window).unwrap();
+    if let Ok(dir) = std::env::var("DG_INSPECTOR_PREVIEW") {
+        focus
+            .c
+            .export_test_frame(&std::path::Path::new(&dir).join("Column.png"));
+    }
+    let mut clock_only = snap.clone();
+    clock_only["o"]["Grid"]["sets"][0] = json!(["Clock"]);
+    for (twelve, seconds) in [(false, true), (true, true), (true, false), (false, false)] {
+        clock_only["o"]["Clock12"] = json!(twelve);
+        clock_only["o"]["ClockSeconds"] = json!(seconds);
+        clock_only["o"]["ClockNumeric"] = json!(twelve);
+        let (width, height) = grid::draw(None, &clock_only, 0, false);
+        focus
+            .window
+            .set_inner_size(LogicalSize::new(width as f64, height.ceil() as f64));
+        focus.c.begin(&focus.window).unwrap();
+        grid::draw(Some(&mut focus.c), &clock_only, 0, false);
+        focus.c.end(&focus.window).unwrap();
+        let hit = focus.c.hits.iter().find(|h| h.cmd == "calendar").unwrap();
+        let time = focus
+            .c
+            .hits
+            .iter()
+            .find(|h| h.cmd == "expand:Clock")
+            .unwrap();
+        assert_eq!(hit.b[2], width);
+        assert_eq!(time.b[2], width);
+        assert!((time.b[1] + time.b[3] - hit.b[1]).abs() < 0.01);
+        if let Ok(dir) = std::env::var("DG_INSPECTOR_PREVIEW") {
+            focus.c.export_test_frame(
+                &std::path::Path::new(&dir).join(format!("Clock-{twelve}-{seconds}.png")),
+            );
+        }
     }
     let mut metrics = snap.clone();
     metrics["samples"] = json!({
