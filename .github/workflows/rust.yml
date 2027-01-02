@@ -14,12 +14,14 @@ jobs:
   check:
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.101.0
     defaults:
       run:
         working-directory: rust
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Locate Windows SDK and install Rust checks
@@ -30,7 +32,9 @@ jobs:
             Select-Object -First 1
           if (!$sdk) { throw 'Windows SDK resource compiler not found' }
           "RC=$($sdk.FullName)\x64\rc.exe" >> $env:GITHUB_ENV
-          rustup component add rustfmt clippy
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustc --version
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
