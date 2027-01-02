@@ -50,7 +50,26 @@ pub(super) fn layout(d: &V) -> (f32, Vec<Page<'_>>) {
             continue;
         };
         let inset = pad / z;
-        let w = if pad > 0. { cell / z } else { content_w };
+        let w = if single || pad > 0. {
+            cell / z
+        } else {
+            content_w
+        };
+        let content_h = if single_row(p, w - 2. * inset) {
+            match id {
+                "uptime" | "temp" | "hotspot" | "clipboard" => 36.,
+                "ping" | "work" | "year" | "disk" | "sit" => 56.,
+                "brightness" => 74.,
+                "focus" => 66.,
+                "timer" => 60.,
+                "volume" => 76.,
+                "power" if !d["samples"][id]["limit"].is_number() => 56.,
+                "power" => 84.,
+                _ => content_h,
+            }
+        } else {
+            content_h
+        };
         let h = content_h + inset * 1.5;
         let x = (cell - w * z) / 2.;
         tiles.push((
@@ -200,7 +219,7 @@ fn draw_tile(c: &mut Canvas, d: &V, frame: usize, preview: bool, tile: &Tile<'_>
     let fg = if dark { INK } else { WHITE };
     let tr = c.tr;
     c.tr = [tr[0] + x * tr[2], tr[1] + y * tr[2], tr[2] * z];
-    c.font = s(&p["Font"]).into();
+    c.font = selected_font(p);
     c.shadow = if dark { 0xaaffffff } else { 0x88020913 };
     let color = COLORS[style(p, id, "color")];
     let component = components::get(id).expect("registered tile");
@@ -214,7 +233,7 @@ fn draw_tile(c: &mut Canvas, d: &V, frame: usize, preview: bool, tile: &Tile<'_>
     } else if !preview {
         c.fill([0., 0., w, h], 0., 0x03000000)
     }
-    let inner = if component.fixed_width {
+    let inner = if component.fixed_width && p["Grid"]["single"][index(p)] != true {
         component.natural
     } else {
         w - 2. * tile.inset
@@ -278,7 +297,10 @@ pub(super) fn preview_tile(c: &mut Canvas, d: &V, id: &str, frame: usize, [x, y,
         );
         return;
     };
-    if !components::get(id).unwrap().fixed_width && id != "Media" {
+    if !single_row(&d["o"], tile.w - 2. * tile.inset)
+        && !components::get(id).unwrap().fixed_width
+        && id != "Media"
+    {
         let min = components::get(id).unwrap().natural + tile.inset * 2.;
         tile.w = tile.w.min((w / tile.z).max(min));
     }
@@ -533,7 +555,7 @@ fn board_card(
         }
     }
     c.pop();
-    c.font = UI.into();
+    c.font = selected_font(&d["o"]);
     c.shadow = 0;
     c.hits.truncate(mark);
 }
@@ -553,7 +575,7 @@ pub fn overview(c: &mut Canvas, d: &V, motion: &mut BoardMotion) {
     let x0 = (c.w - cols as f32 * pw * z) / 2.;
     let y0 = 72. + (c.h - 88. - rows as f32 * ph * z) / 2.;
 
-    c.font = UI.into();
+    c.font = selected_font(&d["o"]);
     c.shadow = 0;
     c.fill([0., 0., c.w, c.h], 0., 0xf2141e2d);
     c.text([28., 12., 140., 44.], "桌面整理", 20., WHITE, true, -1);

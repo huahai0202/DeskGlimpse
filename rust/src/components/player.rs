@@ -211,7 +211,6 @@ pub(super) fn draw(
                 }
             }
         }
-        c.font = UI.into();
         let mut times = None;
         if let Some((fraction, duration)) =
             crate::media::progress(media, chrono::Utc::now().timestamp_millis())
@@ -336,6 +335,5 @@ pub(super) fn draw(
             accent,
             false,
         );
-        c.font = s(&o["Font"]).into();
     }
 }

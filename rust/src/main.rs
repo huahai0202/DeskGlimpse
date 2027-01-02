@@ -194,7 +194,7 @@ impl Panel {
         i: usize,
         data: &V,
         frame: usize,
-        parent: Option<&Window>,
+        parent: Option<(&Window, &[desktop::Rect])>,
         monitor: &desktop::Screen,
         tools: &components::tools::Tools,
     ) -> windows::core::Result<(f64, f64)> {
@@ -225,6 +225,7 @@ impl Panel {
         c.opacity = (255. - 180. * (1. - t).powi(3)) as u8;
         for _ in 0..5 {
             c.begin(win)?;
+            c.font = paint::selected_font(&data["o"]);
             let mut size = (c.w, c.h);
             match i {
                 DESK => {
@@ -247,7 +248,7 @@ impl Panel {
                     };
                     size = (w * z + 18., height * z + 14.);
                     c.tr = [0., 0., 1.];
-                    c.font = UI.into();
+                    c.font = paint::selected_font(&data["o"]);
                     c.shadow = 0;
                 }
                 SETTINGS => f.draw(c, data, frame),
@@ -260,11 +261,6 @@ impl Panel {
                     let opts = &data["o"];
                     f.calendar.countdown = grid::countdowns(opts);
                     size = calendar::panel_size(aw, ah);
-                    c.font = data["o"]["Font"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(UI)
-                        .into();
                     calendar::draw(
                         c,
                         &mut f.calendar,
@@ -280,6 +276,7 @@ impl Panel {
                     f.max = (total - size.1).max(0.)
                 }
             }
+            c.pointer_feedback(&self.pressed);
             if let Some(hit) = c.hovered().cloned().filter(|a| !a.hint.is_empty()) {
                 let w = (hit.hint.chars().count() as f32 * 12. + 20.).min(c.w - 10.);
                 let x = (c.mouse.0 - w * 0.5).clamp(4., (c.w - w - 4.).max(4.));
@@ -383,6 +380,7 @@ struct App {
     audio_pages: components::AudioPages,
     day_offset: usize,
     day_delta: f32,
+    focus_from_clock: bool,
     memo_delta: f32,
     memo_offset: usize,
     reveal: String,
@@ -435,6 +433,7 @@ impl App {
             audio_pages: Default::default(),
             day_offset: 0,
             day_delta: 0.,
+            focus_from_clock: false,
             memo_delta: 0.,
             memo_offset: 0,
             reveal: String::new(),
@@ -517,15 +516,10 @@ impl App {
             i,
             &self.state,
             frame,
-            parent,
+            parent.map(|w| (w, avoid.as_slice())),
             desktop::screen(&self.screens, &self.p),
             &self.tools[i],
         ) {
-            Ok(_) if !avoid.is_empty() => desktop::avoid_pinned(
-                &v.window,
-                desktop::screen(&self.screens, &self.p).work,
-                &avoid,
-            ),
             Ok(size) if i == DESK => {
                 if size != self.size && self.p["Tone"] == "自动" {
                     self.due.remove("tone");
@@ -579,11 +573,18 @@ impl App {
         self.tools[detail("clipboard")].clip_rows(&self.p, &self.proxy);
         self.tools[detail("brightness")].sync(&self.saved, &self.proxy);
         for i in DETAIL..PANEL_COUNT {
-            if self.views[i].is_some() && !grid::has(&self.p, &self.tools[i].active) {
+            let id = &self.tools[i].active;
+            if self.views[i].is_some()
+                && !grid::has(&self.p, id)
+                && !(grid::has(&self.p, "Clock") && matches!(id.as_str(), "timer" | "focus"))
+            {
                 self.close(i)
             }
         }
-        if !grid::has(&self.saved, "timer") && self.tools[timer].active.is_empty() {
+        if !grid::has(&self.saved, "Clock")
+            && !grid::has(&self.saved, "timer")
+            && self.tools[timer].active.is_empty()
+        {
             self.tools[timer] = Default::default();
         }
         self.update_components();
@@ -907,7 +908,7 @@ impl App {
         return;
     }
     fn sync_sound(&mut self, i: usize) {
-        if self.tools[i].audio() || self.tools[i].active == "brightness" {
+        if self.tools[i].audio() || i == detail("brightness") {
             let v = self.component_samples();
             if v != self.state["samples"] {
                 self.state["samples"] = v;
@@ -1056,7 +1057,20 @@ impl App {
                     self.update();
                 }
             }
+            "clipboard_history" if i == DESK => {
+                return self.action(DESK, "expand:clipboard", target);
+            }
             "close" if matches!(i, ALERT | CAL) || i >= DETAIL => self.close(i),
+            "guide_project" | "guide_host"
+                if i == SETTINGS && view.form.popup == "guide:Weather" =>
+            {
+                use windows::core::w;
+                sources::open_settings(if cmd == "guide_project" {
+                    w!("https://console.qweather.com/project")
+                } else {
+                    w!("https://console.qweather.com/setting")
+                });
+            }
             _ if i == SETTINGS && cmd.starts_with("system:") => {
                 use windows::core::w;
                 let uri = match &cmd[7..] {
@@ -1094,10 +1108,51 @@ impl App {
                 self.close(detail("capture"));
                 capture::start(cmd == "record");
             }
+            "launch:timer" | "launch:focus" if i == detail("Clock") => {
+                let id = &cmd[7..];
+                let slot = detail(id);
+                if id == "focus" {
+                    self.focus_from_clock = true;
+                }
+                self.close(i);
+                if let Some(panel) = &self.views[slot] {
+                    panel.show();
+                } else {
+                    self.tools[slot].open(id, &self.proxy);
+                    self.panel(slot, target);
+                }
+            }
+            "system_time" if i == detail("Clock") => {
+                sources::open_settings(windows::core::w!("ms-settings:dateandtime"));
+            }
+            "Clock12" | "ClockSeconds" | "ClockNumeric" if i == detail("Clock") => {
+                let value = json!(self.p[cmd] != true);
+                if let Some(settings) = self.views[SETTINGS].as_mut() {
+                    settings.form.draft[cmd] = value.clone();
+                    self.p[cmd] = value;
+                } else {
+                    let mut saved = self.saved.clone();
+                    saved[cmd] = value.clone();
+                    if config::save(&saved).is_ok() {
+                        self.saved = saved;
+                        self.p[cmd] = value;
+                        self.tools[i].clock_error = false;
+                    } else {
+                        self.tools[i].clock_error = true;
+                    }
+                }
+            }
             "options" if i >= DETAIL => {
                 let id = self.tools[i].active.clone();
                 self.close(i);
-                self.component_settings(&id, target);
+                self.component_settings(
+                    if grid::has(&self.p, &id) {
+                        &id
+                    } else {
+                        "Clock"
+                    },
+                    target,
+                );
             }
             "clipSettings" if i >= DETAIL => {
                 sources::open_settings(windows::core::w!("ms-settings:clipboard"))
@@ -1106,7 +1161,11 @@ impl App {
                 sources::open_settings(windows::core::w!("ms-settings:display"))
             }
             _ if i == detail("focus") && cmd.starts_with("focus:") => {
-                self.dispatch_component(cmd);
+                if self.focus_from_clock && !grid::has(&self.saved, "focus") {
+                    self.samples.command(cmd);
+                } else {
+                    self.dispatch_component(cmd);
+                }
             }
             _ if i >= DETAIL => self.tools[i].action(cmd, &self.proxy),
             _ if i == DESK && (cmd.starts_with("memo_check:") || cmd.starts_with("memo_open:")) => {
@@ -1283,11 +1342,25 @@ impl App {
                 return false;
             }
         }
+        let slider = if i == DESK { detail("brightness") } else { i };
         let v = self.views[i].as_mut().unwrap();
         let f = &mut v.form;
         let c = &mut v.c;
         let mut cmd = String::new();
         match event {
+            WindowEvent::KeyboardInput { event, .. }
+                if i == detail("timer") && event.state == ElementState::Pressed =>
+            {
+                if let Some(n) = event
+                    .text
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .filter(|n| *n < 10)
+                {
+                    self.tools[i].input_digit(n);
+                    self.update();
+                }
+                return false;
+            }
             WindowEvent::Focused(false) if i == BOARD => {
                 v.board.release(&mut f.draft["o"], false);
                 v.pressed.clear();
@@ -1299,9 +1372,12 @@ impl App {
                 self.update();
                 return false;
             }
-            WindowEvent::Focused(false) if i >= DETAIL => {
+            WindowEvent::Focused(false)
+                if i >= DETAIL || (i == DESK && v.pressed.starts_with("level:")) =>
+            {
                 v.pressed.clear();
-                self.tools[i].drag = None;
+                self.tools[slider].drag = None;
+                self.sync_sound(slider);
                 return false;
             }
             WindowEvent::Focused(false) if i == MENU => {
@@ -1387,13 +1463,15 @@ impl App {
                         self.render(i)
                     }
                     return false;
-                } else if i >= DETAIL && v.pressed.starts_with("level:") {
+                } else if (i == DESK || i >= DETAIL) && v.pressed.starts_with("level:") {
                     if !desktop::held() {
-                        self.tools[i].drag = None;
+                        self.tools[slider].drag = None;
                         v.pressed.clear();
+                        self.sync_sound(slider);
+                        return false;
                     } else if let Some(hit) = c.hits.iter().find(|h| h.cmd == v.pressed) {
-                        self.tools[i].slide(&v.pressed, (c.mouse.0 - hit.b[0]) / hit.b[2]);
-                        self.sync_sound(i);
+                        self.tools[slider].slide(&v.pressed, (c.mouse.0 - hit.b[0]) / hit.b[2]);
+                        self.sync_sound(slider);
                     }
                 } else if v.pressed == "component:Media:seek" {
                     if let Some(hit) = c.hits.iter().find(|hit| hit.cmd == "component:Media:seek") {
@@ -1417,7 +1495,8 @@ impl App {
                         }) {
                             tao::window::CursorIcon::Grab
                         } else if hot.is_some_and(|a| {
-                            !a.cmd.is_empty() && !matches!(a.cmd.as_str(), "drag" | "disabled")
+                            !a.cmd.is_empty()
+                                && !matches!(a.cmd.as_str(), "drag" | "disabled" | "guide_body")
                         }) {
                             tao::window::CursorIcon::Hand
                         } else {
@@ -1441,7 +1520,12 @@ impl App {
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / c.dpi / 60.,
                     _ => 0.,
                 };
-                if i == detail("timer") {
+                if i == detail("focus")
+                    && c.hovered()
+                        .is_some_and(|h| h.cmd == "focus:more" || h.cmd == "focus:less")
+                {
+                    cmd = self.tools[i].focus_wheel(amount).into();
+                } else if i == detail("timer") {
                     if let Some(h) = c.hovered() {
                         self.tools[i].adjust_time(&h.cmd, amount);
                         self.update();
@@ -1579,12 +1663,12 @@ impl App {
                         self.render(i);
                         return false;
                     }
-                    if i >= DETAIL
+                    if (i == DESK || i >= DETAIL)
                         && name.starts_with("level:")
                         && let Some(h) = &hit
                     {
-                        self.tools[i].slide(name, (c.mouse.0 - h.b[0]) / h.b[2]);
-                        self.sync_sound(i);
+                        self.tools[slider].slide(name, (c.mouse.0 - h.b[0]) / h.b[2]);
+                        self.sync_sound(slider);
                         self.render(i);
                         return false;
                     }
@@ -1610,7 +1694,7 @@ impl App {
                             } else {
                                 hit.as_ref().unwrap().b
                             },
-                            if i == CAL { &c.font } else { UI },
+                            &c.font,
                         )
                     }
                     if edited && i == CAL {
@@ -1649,10 +1733,10 @@ impl App {
                             })
                         }
                     }
-                } else if i >= DETAIL && v.pressed.starts_with("level:") {
+                } else if (i == DESK || i >= DETAIL) && v.pressed.starts_with("level:") {
                     v.pressed.clear();
-                    self.tools[i].release(&self.proxy);
-                    self.sync_sound(i);
+                    self.tools[slider].release(&self.proxy);
+                    self.sync_sound(slider);
                     self.render(i);
                     return false;
                 } else if i == BOARD && v.pressed.starts_with("arrange:") {
@@ -1699,6 +1783,12 @@ impl App {
             _ => return false,
         }
         if cmd.is_empty() {
+            let v = self.views[i].as_ref().unwrap();
+            if !v.pressed.is_empty()
+                && !matches!(v.pressed.as_str(), "drag" | "disabled" | "guide_body")
+            {
+                self.render(i);
+            }
             return false;
         }
         let exit = self.action(i, &cmd, target);
@@ -2038,6 +2128,15 @@ fn main() {
                         return;
                     }
                     Msg::Key(k) => {
+                        if k == 13
+                            && app.views[detail("timer")]
+                                .as_ref()
+                                .is_some_and(|v| v.window.is_focused())
+                        {
+                            app.tools[detail("timer")].toggle_timer();
+                            app.update();
+                            return;
+                        }
                         if k == 27
                             && let Some(index) = (DETAIL..PANEL_COUNT).find(|&idx| {
                                 app.views[idx]
@@ -2146,6 +2245,13 @@ fn main() {
                                 } else {
                                     f.wheel(if k == 38 { -36. } else { 36. });
                                     app.render(i)
+                                }
+                                return;
+                            }
+                            if i == SETTINGS && f.popup.starts_with("guide:") && k != 27 {
+                                if k == 13 {
+                                    f.popup.clear();
+                                    app.render(i);
                                 }
                                 return;
                             }
@@ -2455,13 +2561,15 @@ fn component_inspector_render() {
         .build();
     let mut p = config::defaults();
     p["Grid"]["sets"][0] = json!(components::CATALOG.iter().map(|c| c.id).collect::<Vec<_>>());
+    p["Font"] = json!("Microsoft YaHei");
     let mut focus = Panel::new(detail("focus"), &events, &p);
-    focus.window.set_inner_size(LogicalSize::new(374., 306.));
+    focus.window.set_inner_size(LogicalSize::new(374., 330.));
     let mut tools = components::tools::Tools::default();
     tools.open("focus", &events.create_proxy());
     let data = json!({"o":p,"samples":{"focus":sources::preview_focus("25/5")}});
     focus.c.begin(&focus.window).unwrap();
     tools.panel(&mut focus.c, &data, false);
+    assert_eq!(focus.c.font, "Microsoft YaHei");
     focus.c.end(&focus.window).unwrap();
     for cmd in [
         "focus:focus",
@@ -2478,10 +2586,10 @@ fn component_inspector_render() {
             .export_test_frame(&std::path::Path::new(&dir).join("FocusPanel.png"));
     }
     for (id, height, hit) in [
-        ("timer", 290., "quick:5"),
-        ("volume", 194., "level:0"),
-        ("mic", 194., "level:1"),
-        ("Audio", 188., "bluetooth"),
+        ("timer", 330., "quick:5"),
+        ("Clock", 276., "launch:timer"),
+        ("volume", 266., "level:0"),
+        ("Audio", 332., "bluetooth"),
     ] {
         let mut panel = Panel::new(detail(id), &events, &p);
         panel.window.set_inner_size(LogicalSize::new(374., height));
@@ -2492,6 +2600,23 @@ fn component_inspector_render() {
             json!({"o":p,"audio":{"name":"vivo TWS 4","pct":40,"online":true,"status":"已连接"}});
         panel.c.begin(&panel.window).unwrap();
         let (_, h) = t.panel(&mut panel.c, &d, false);
+        assert_eq!(panel.c.font, "Microsoft YaHei");
+        if id == "Clock" {
+            for cmd in [
+                "launch:focus",
+                "Clock12",
+                "ClockSeconds",
+                "ClockNumeric",
+                "system_time",
+            ] {
+                assert!(panel.c.hits.iter().any(|a| a.cmd == cmd));
+            }
+        }
+        if t.audio() {
+            for cmd in ["in:mic", "out:mute", "level:0", "level:1", "sound"] {
+                assert!(panel.c.hits.iter().any(|hit| hit.cmd == cmd));
+            }
+        }
         assert_eq!(h, height);
         panel.c.end(&panel.window).unwrap();
         assert!(panel.c.hits.iter().any(|a| a.cmd == hit), "{id}");
@@ -2502,12 +2627,147 @@ fn component_inspector_render() {
                 .iter()
                 .filter(|h| h.cmd.starts_with("level:"))
                 .count(),
-            usize::from(t.audio())
+            2 * usize::from(t.audio())
         );
         if let Ok(dir) = std::env::var("DG_INSPECTOR_PREVIEW") {
             panel
                 .c
                 .export_test_frame(&std::path::Path::new(&dir).join(format!("Panel-{id}.png")));
+        }
+    }
+    focus.c.begin(&focus.window).unwrap();
+    let clock = components::get("Clock").unwrap();
+    (clock.render)(
+        &mut focus.c,
+        components::View {
+            data: &data,
+            id: "Clock",
+            w: 144.,
+            h: 60.,
+            frame: 0,
+            preview: false,
+            fg: paint::WHITE,
+            accent: paint::ACC,
+        },
+    );
+    for (y, cmd) in [(19., "expand:Clock"), (50., "calendar")] {
+        focus.c.mouse = (72., y);
+        assert_eq!(focus.c.hovered().unwrap().cmd, cmd);
+    }
+    focus.c.end(&focus.window).unwrap();
+    let mut single = p.clone();
+    single["Grid"]["sets"][0] = json!(["Clock", "Audio", "Weather", "Pad"]);
+    single["Grid"]["single"][0] = json!(true);
+    single["ClockSeconds"] = json!(true);
+    single["Motion"] = json!(false);
+    let snap = json!({"o":single,"audio":{"name":"vivo TWS 4","pct":60,"online":true,"status":"已连接"},"weather":{"degrees":6,"condition":{"code":"100","text":"晴"},"range":[0,8]},"pad":{"pct":92,"online":true,"status":"已连接","mode":"XInput"}});
+    focus.window.set_inner_size(LogicalSize::new(344., 380.));
+    focus.c.begin(&focus.window).unwrap();
+    focus.c.mouse = (-1., -1.);
+    grid::draw(Some(&mut focus.c), &snap, 0, false);
+    for cmd in ["expand:Audio", "expand:Weather", "expand:Pad"] {
+        let hit = focus.c.hits.iter().find(|h| h.cmd == cmd).unwrap();
+        assert!((hit.b[2] - 344.).abs() < 0.1);
+    }
+    for (x, cmd) in [(20., "expand:Clock"), (325., "calendar")] {
+        focus.c.mouse = (x, 32.);
+        assert_eq!(focus.c.hovered().unwrap().cmd, cmd);
+    }
+    focus.c.end(&focus.window).unwrap();
+    if let Ok(dir) = std::env::var("DG_INSPECTOR_PREVIEW") {
+        focus
+            .c
+            .export_test_frame(&std::path::Path::new(&dir).join("Single.png"));
+    }
+    let mut metrics = snap.clone();
+    metrics["samples"] = json!({
+        "hotspot":{"on":false,"text":"已关闭"},
+        "perf":{"text":"CPU 18%   GPU 43%","sub":"内存  81%  ·  3.0 GB 可用","progress":0.81},
+        "sit":{"text":"已使用 1 分钟","sub":"点击重置 · 空闲 3 分钟重置","progress":0.1},
+        "timer":{"text":"00:05:00","sub":"倒计时"},
+        "year":{"text":"今年 0.4%","sub":"今日 49%   本月 4%","progress":0.004},
+        "uptime":{"text":"0 小时 37 分"},"temp":{"text":"GPU 86°C"},
+        "volume":{"text":"44%","progress":0.44,"input":{"text":"60%","progress":0.6}},
+        "disk":{"title":"E 盘 · 可用空间","text":"558.0 / 954 GB","sub":"已用 41%","progress":0.41},
+        "focus":sources::preview_focus("25/5"),
+        "ping":{"text":"694.34 ms","sub":"ChatGPT · HTTPS"},
+        "work":{"text":"06:08:32","sub":"09:00–18:00","progress":0.26},
+        "brightness":{"levels":[70,29],"text":"70% · 29%","sub":"2 块可控屏幕"},
+        "codex":{"plan":"PLUS","time":"11:32","hour":{"left":56,"reset":chrono::Local::now().timestamp()+3600},"week":{"left":84,"reset":chrono::Local::now().timestamp()+86400}},
+        "power":{"text":"99% · 已接电源","sub":"电池供电时始终节能","progress":0.99,"limit":100}
+    });
+    for (name, ids, actions) in [
+        (
+            "System",
+            json!([
+                "hotspot",
+                "perf",
+                "sit",
+                "timer",
+                "clipboard",
+                "year",
+                "uptime",
+                "temp"
+            ]),
+            vec![
+                "timer_toggle",
+                "expand:clipboard",
+                "clipboard_history",
+                "component:sit:sit",
+                "component:hotspot:hotspot_on",
+            ],
+        ),
+        (
+            "Controls",
+            json!([
+                "capture",
+                "volume",
+                "disk",
+                "focus",
+                "ping",
+                "work",
+                "codex",
+                "brightness",
+                "power"
+            ]),
+            vec![
+                "snip",
+                "record",
+                "component:volume:mic",
+                "component:volume:mute",
+                "component:focus:focus",
+                "expand:brightness",
+                "level:0",
+                "level:1",
+                "component:power:limit:100",
+            ],
+        ),
+    ] {
+        metrics["o"]["Grid"]["sets"][0] = ids;
+        let (width, height) = grid::draw(None, &metrics, 0, false);
+        focus
+            .window
+            .set_inner_size(LogicalSize::new(width as f64, height.ceil() as f64));
+        focus.c.begin(&focus.window).unwrap();
+        grid::draw(Some(&mut focus.c), &metrics, 0, false);
+        for cmd in actions {
+            let b = focus
+                .c
+                .hits
+                .iter()
+                .find(|hit| hit.cmd == cmd)
+                .unwrap_or_else(|| panic!("{cmd}"))
+                .b;
+            focus.c.mouse = (b[0] + b[2] * 0.5, b[1] + b[3] * 0.5);
+            assert_eq!(focus.c.hovered().unwrap().cmd, cmd);
+            focus.c.pointer_feedback("");
+            focus.c.pointer_feedback(cmd);
+        }
+        focus.c.end(&focus.window).unwrap();
+        if let Ok(dir) = std::env::var("DG_INSPECTOR_PREVIEW") {
+            focus
+                .c
+                .export_test_frame(&std::path::Path::new(&dir).join(format!("{name}.png")));
         }
     }
     let mut board = Panel::new(BOARD, &events, &p);
@@ -2589,7 +2849,55 @@ fn component_inspector_render() {
     }
     let mut panel = Panel::new(SETTINGS, &events, &p);
     let d = json!({"o":p,"samples":{"work":sources::schedule("09:00-18:00",chrono::Local::now().time())},"memos":[{"label":"今天","text":"提交报告"},{"label":"1/3","text":"初期答辩"}]});
-    panel.form.action("details:Weather");
+    for (width, height) in [(440., 348.), (792., 646.)] {
+        panel.window.set_inner_size(LogicalSize::new(width, height));
+        panel.form.action("tab:5");
+        panel.c.begin(&panel.window).unwrap();
+        panel.form.draw(&mut panel.c, &d, 0);
+        panel.c.end(&panel.window).unwrap();
+        assert!(
+            panel
+                .c
+                .hits
+                .iter()
+                .any(|hit| hit.cmd == "board:open" && hit.b[1] < 160.)
+        );
+        if let Ok(dir) = std::env::var("DG_INSPECTOR_PREVIEW") {
+            panel
+                .c
+                .export_test_frame(&std::path::Path::new(&dir).join(format!("Layout-{width}.png")));
+        }
+        panel.form.action("tab:4");
+        for id in components::CATALOG.iter().map(|item| item.id) {
+            panel.form.tile = id.into();
+            panel.form.action(&format!("guide:{id}"));
+            panel.c.begin(&panel.window).unwrap();
+            panel.form.draw(&mut panel.c, &d, 0);
+            panel.c.end(&panel.window).unwrap();
+            assert!(panel.c.hits.iter().any(|hit| hit.cmd == "guide_close"));
+            if id == "Weather" {
+                for cmd in ["guide_project", "guide_host", "guide_weather"] {
+                    let b = panel.c.hits.iter().find(|hit| hit.cmd == cmd).unwrap().b;
+                    panel.c.mouse = (b[0] + b[2] / 2., b[1] + b[3] / 2.);
+                    assert_eq!(panel.c.hovered().unwrap().cmd, cmd);
+                }
+                panel.c.mouse = (-1., -1.);
+            }
+            assert!(panel.c.hits.iter().all(|hit| hit.cmd.starts_with("guide_")));
+            if matches!(id, "Weather" | "RecentMemos" | "days")
+                && let Ok(dir) = std::env::var("DG_INSPECTOR_PREVIEW")
+            {
+                panel.c.export_test_frame(
+                    &std::path::Path::new(&dir).join(format!("Guide-{id}-{width}.png")),
+                );
+            }
+            panel.form.action("guide_close");
+        }
+    }
+    panel.form.action("guide:Weather");
+    panel.form.action("guide_weather");
+    assert_eq!(panel.form.tab, 2);
+    assert!(panel.form.popup.is_empty());
     panel.window.set_inner_size(LogicalSize::new(964., 646.));
     for enabled in [false, true] {
         for key in ["Warnings", "Alerts", "Cooling"] {
@@ -2644,6 +2952,10 @@ fn component_inspector_render() {
                     let nav = hits.iter().find(|h| h.cmd == "tab:3").unwrap();
                     let solo = hits.iter().find(|h| h.cmd == "solo").unwrap();
                     assert!(nav.b[0] + nav.b[2] < solo.b[0]);
+                }
+                assert!(!hits.iter().any(|h| h.cmd == "board:open"));
+                if form::guide::available(id) {
+                    assert!(hits.iter().any(|h| h.cmd == format!("guide:{id}")));
                 }
                 assert!(hits.iter().any(|h| h.cmd == "section:0"), "{id}");
                 assert!(hits.iter().any(|h| h.cmd == "section:1"), "{id}");

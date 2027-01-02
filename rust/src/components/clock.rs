@@ -62,7 +62,11 @@ pub fn sync() {
 pub(super) fn draw(
     c: &mut Canvas,
     super::View {
-        h, fg: col, data, ..
+        w,
+        h,
+        fg: col,
+        data,
+        ..
     }: super::View,
 ) {
     let dark = col == INK;
@@ -79,8 +83,69 @@ pub(super) fn draw(
         (false, true) => "%H:%M:%S",
         _ => "%H:%M",
     };
+    let date_text = now
+        .format(if options["ClockNumeric"] == true {
+            "%m / %d"
+        } else {
+            "%-m月%-d日"
+        })
+        .to_string();
+    let weekday = format!(
+        "星期{}",
+        ["一", "二", "三", "四", "五", "六", "日"][now.weekday().num_days_from_monday() as usize]
+    );
+    if w >= 240. {
+        let split = w * 0.66;
+        let time = [0., 0., split, h];
+        let date = [split, 0., w - split, h];
+        for (b, cmd) in [(time, "expand:Clock"), (date, "calendar")] {
+            c.hit(b, cmd);
+            if c.hovered().is_some_and(|hit| hit.cmd == cmd) {
+                c.fill(b, 8., if dark { 0x18132739 } else { 0x17ffffff });
+            }
+        }
+        let size = match (short, seconds) {
+            (true, true) => split / 7.2,
+            (false, false) => split / 3.2,
+            _ => split / 5.2,
+        };
+        c.text(
+            [2., 0., split - 10., h],
+            &now.format(format).to_string(),
+            size.min(47.),
+            col,
+            true,
+            0,
+        );
+        c.fill(
+            [split, 12., 1., h - 24.],
+            0.5,
+            (col & 0xffffff) | 0x55000000,
+        );
+        c.text(
+            [split + 5., y + 6., w - split - 8., 25.],
+            &date_text,
+            16.,
+            col,
+            true,
+            0,
+        );
+        c.text(
+            [split + 5., y + 31., w - split - 8., 22.],
+            &weekday,
+            13.,
+            col,
+            true,
+            0,
+        );
+        return;
+    }
     let date = [x, y + 39., 144., 26.];
-    c.hit([0., 0., 144., h], "expand:Clock");
+    let time = [0., 0., 144., y + 39.];
+    c.hit(time, "expand:Clock");
+    if c.hovered().is_some_and(|hit| hit.cmd == "expand:Clock") {
+        c.fill(time, 8., if dark { 0x18132739 } else { 0x17ffffff });
+    }
     c.hit(date, "calendar");
     let hot = c.hovered().is_some_and(|hit| hit.cmd == "calendar");
     if hot {
@@ -105,29 +170,6 @@ pub(super) fn draw(
         true,
         0,
     );
-    c.text(
-        [x + 2., y + 42., 65., 20.],
-        &now.format(if options["ClockNumeric"] == true {
-            "%m / %d"
-        } else {
-            "%-m月%-d日"
-        })
-        .to_string(),
-        13.,
-        col,
-        true,
-        -1,
-    );
-    c.text(
-        [x + 86., y + 42., 56., 20.],
-        &format!(
-            "星期{}",
-            ["一", "二", "三", "四", "五", "六", "日"]
-                [now.weekday().num_days_from_monday() as usize]
-        ),
-        13.,
-        col,
-        true,
-        1,
-    )
+    c.text([x + 2., y + 42., 65., 20.], &date_text, 13., col, true, -1);
+    c.text([x + 86., y + 42., 56., 20.], &weekday, 13., col, true, 1)
 }

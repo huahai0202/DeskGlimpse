@@ -533,10 +533,12 @@ impl LocalData {
                 );
                 json!({"text":format!("今年 {:.1}%",(y*1000.).floor()/10.),"sub":sub,"progress":y})
             }
-            Sampler::Volume | Sampler::Mic => {
-                let input = k == Sampler::Mic;
-                let action = if input == (cmd == "mic") { cmd } else { "" };
-                sound::volume(input, action).unwrap_or_else(|_| text("不可用"))
+            Sampler::Volume => {
+                let mut output = sound::volume(false, if cmd == "mic" { "" } else { cmd })
+                    .unwrap_or_else(|_| text("不可用"));
+                output["input"] = sound::volume(true, if cmd == "mic" { cmd } else { "" })
+                    .unwrap_or_else(|_| text("不可用"));
+                output
             }
         }
     }
@@ -719,7 +721,7 @@ fn run(mut p: V, proxy: Proxy, mut generation: u64, rx: mpsc::Receiver<Request>)
             }
             pending.remove(key);
             if key == "codex" {
-                components::codex::receive(&mut vals[key], data);
+                vals[key] = data;
                 due.insert(key, now + Duration::from_secs(60));
                 continue;
             }
@@ -735,9 +737,6 @@ fn run(mut p: V, proxy: Proxy, mut generation: u64, rx: mpsc::Receiver<Request>)
         }
         if now >= next || !command.is_empty() {
             next = now + Duration::from_secs(1);
-            if command == "volume:output" && has(&p, "volume") {
-                open_settings(w!("ms-settings:sound"))
-            }
             let tick = (Local::now().timestamp() / 5) as usize;
             for component in &enabled {
                 let k = component.id;
@@ -755,18 +754,12 @@ fn run(mut p: V, proxy: Proxy, mut generation: u64, rx: mpsc::Receiver<Request>)
                     .map_or("", |(_, op)| op);
                 if component.source == Source::Codex {
                     if !pending.contains(k) {
-                        let request = if !action.is_empty() {
-                            components::codex::action(&mut vals[k], action)
-                        } else if due.get(k).is_none_or(|t| now >= *t) {
-                            components::codex::scheduled(&vals[k])
-                        } else {
-                            None
-                        };
-                        if let Some((op, target)) = request {
+                        if action == "refresh" || due.get(k).is_none_or(|t| now >= *t) {
                             pending.insert(k);
+                            vals[k]["busy"] = json!(true);
                             let tx = tx.clone();
                             thread::spawn(move || {
-                                let data = components::codex::request(&op, &target);
+                                let data = components::codex::request();
                                 let _ = tx.send((generation, k, data));
                             });
                         }
@@ -1030,7 +1023,7 @@ mod tests {
         let mut meter = sound::Meter::new();
         local.measure(Sampler::Net, "", "");
         thread::sleep(Duration::from_millis(1100));
-        for k in ["net", "perf", "volume", "mic", "uptime"] {
+        for k in ["net", "perf", "volume", "uptime"] {
             println!("{k} {}", local.measure(sampler(k), "", ""))
         }
         println!(

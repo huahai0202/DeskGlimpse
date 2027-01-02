@@ -25,10 +25,13 @@ fn backup_dir() -> std::io::Result<std::path::PathBuf> {
     Ok(std::path::PathBuf::from(base).join(r"DeskGlimpse\Backups"))
 }
 fn usable(name: &str, b: &[u8]) -> bool {
-    let Ok(data) = serde_json::from_slice::<V>(b) else {
+    let Ok(mut data) = serde_json::from_slice::<V>(b) else {
         return false;
     };
     if name == "OptionsV4" {
+        if let Some(grid) = data.get_mut("Grid") {
+            crate::grid::merge_sound(grid);
+        }
         if b.len() > 65536 || !crate::grid::valid(&data["Grid"]) || !crate::grid::active(&data) {
             return false;
         }
@@ -332,7 +335,7 @@ fn first_run() -> V {
     p["Grid"]["sets"][0] = json!([
         "Clock", "Audio", "Weather", "net", "RecentMemos", "days", "holiday", "spectrum", "Media",
         "capture", "disk", "perf", "ping", "volume", "sit", "Pad", "hotspot", "timer", "focus", "codex",
-        "clipboard", "uptime", "temp", "work", "brightness", "mic", "year", "power"
+        "clipboard", "uptime", "temp", "work", "brightness", "year", "power"
     ]);
     p["Grid"]["breaks"] = json!([9, 20]);
     p["Grid"]["style"][0] = json!({

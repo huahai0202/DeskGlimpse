@@ -44,11 +44,16 @@ impl App {
             }
         }
         self.tools[crate::detail("brightness")].samples(&self.p, &mut samples);
-        for tool in self.tools.iter().filter(|t| t.audio()) {
+        if let Some(tool) = self
+            .tools
+            .iter()
+            .filter(|t| t.audio() && !t.sound.is_null())
+            .max_by_key(|t| t.drag.is_some())
+        {
             tool.samples(&self.p, &mut samples);
         }
 
-        if grid::has(&self.p, "timer") {
+        if grid::has(&self.p, "timer") || grid::has(&self.p, "Clock") {
             samples["timer"] = self.tools[crate::detail("timer")].timer_sample();
         }
         samples
@@ -92,7 +97,15 @@ impl App {
         }
     }
     pub(crate) fn update_components(&mut self) {
-        if self.views[SETTINGS].is_none() {
+        if !grid::has(&self.saved, "Clock") {
+            self.focus_from_clock = false;
+        }
+        if self.focus_from_clock && !grid::has(&self.saved, "focus") {
+            // The clock can host a session without adding a tile to the saved layout.
+            let mut runtime = self.saved.clone();
+            grid::change(&mut runtime, "add:focus", &mut String::new());
+            self.samples.sync(&runtime, &self.proxy);
+        } else if self.views[SETTINGS].is_none() {
             self.samples.sync(&self.p, &self.proxy)
         }
         self.samples.visibility(

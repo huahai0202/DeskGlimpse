@@ -1,7 +1,7 @@
 //! Component-specific controls used by the shared inspector.
 pub fn switches(id: &str) -> &'static [(&'static str, &'static str)] {
     match id {
-        "mic" => &[("MicTap", "单击切换静音")],
+        "volume" => &[("MicTap", "单击麦克风切换静音")],
         "work" => &[("WeekdaysOnly", "周末显示休息")],
         "focus" => &[
             ("FocusSound", "阶段结束提示音"),
@@ -50,7 +50,6 @@ pub fn switches(id: &str) -> &'static [(&'static str, &'static str)] {
             ("YearDetail", "显示今日与本月进度"),
             ("YearBar", "显示进度条"),
         ],
-        "codex" => &[("CodexPrivate", "隐藏账号名称")],
         "capture" => &[("RecordFirst", "录屏按钮放在左侧")],
         "hotspot" => &[("HotspotShortcut", "显示系统设置按钮")],
         "holiday" => &[("ShowRestDate", "显示标休日期")],
@@ -64,7 +63,7 @@ pub fn link(id: &str) -> Option<(&'static str, &'static str)> {
         "holiday" => ("open_rest", "月历标休"),
         "net" => ("system:wifi", "选择 Wi-Fi 网络"),
         "hotspot" => ("system:hotspot", "热点名称、密码与频段"),
-        "volume" | "mic" | "spectrum" => ("system:sound", "系统声音与设备"),
+        "volume" | "spectrum" => ("system:sound", "系统声音与设备"),
         "power" => ("power_settings","打开 Windows 电源和电池设置"),
         "brightness" => ("system:display", "系统显示设置"),
         "clipboard" => ("system:clipboard", "系统剪贴板设置"),

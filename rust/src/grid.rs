@@ -26,6 +26,9 @@ pub fn defaults() -> V {
 pub fn slot(p: &V) -> usize {
     p["Grid"]["slot"].as_u64().unwrap_or(0).min(3) as usize
 }
+pub fn single_row(p: &V, w: f32) -> bool {
+    w >= 264. && p["Grid"]["single"][index(p)] == true
+}
 pub fn active(p: &V) -> bool {
     slot(p) > 0
 }
@@ -101,8 +104,62 @@ pub fn arg<'a>(p: &'a V, k: &str) -> &'a str {
         .as_str()
         .unwrap_or_else(|| components::get(k).map_or("", |v| v.default))
 }
+pub fn merge_sound(g: &mut V) {
+    fn merge(items: &mut V) -> Option<usize> {
+        let rows = items.as_array_mut()?;
+        let pos = rows.iter().position(|id| id == "mic")?;
+        if rows.iter().any(|id| id == "volume") {
+            rows.remove(pos);
+            Some(pos)
+        } else {
+            rows[pos] = json!("volume");
+            None
+        }
+    }
+    fn shift(cuts: &mut V, pos: usize) {
+        if let Some(list) = cuts.as_array_mut() {
+            for cut in list {
+                shift(cut, pos);
+            }
+        } else if let Some(n) = cuts.as_u64()
+            && n > pos as u64
+        {
+            *cuts = json!(n - 1);
+        }
+    }
+    let active = g["slot"].as_u64().unwrap_or(1).saturating_sub(1) as usize;
+    if let Some(sets) = g.get_mut("sets").and_then(V::as_array_mut) {
+        let mut removed = None;
+        for (i, set) in sets.iter_mut().enumerate() {
+            let pos = merge(set);
+            if i == active {
+                removed = pos;
+            }
+        }
+        if let Some(pos) = removed {
+            for key in ["breaks", "split"] {
+                if let Some(cuts) = g.get_mut(key) {
+                    shift(cuts, pos);
+                }
+            }
+        }
+    }
+    if let Some(pos) = g.get_mut("previous").and_then(merge)
+        && let Some(cuts) = g.get_mut("previousBreaks")
+    {
+        shift(cuts, pos);
+    }
+    if let Some(styles) = g.get_mut("style").and_then(V::as_array_mut) {
+        for style in styles.iter_mut().filter_map(V::as_object_mut) {
+            if let Some(old) = style.remove("mic") {
+                style.entry("volume").or_insert(old);
+            }
+        }
+    }
+}
 // Filter legacy layouts before validation, including the player-only restore list.
 pub fn migrate(g: &mut V) {
+    merge_sound(g);
     fn prune(items: &mut V) {
         if let Some(items) = items.as_array_mut() {
             items.retain(|v| !name(s(v)).is_empty());
@@ -1026,6 +1083,49 @@ mod tests {
         }
     }
     #[test]
+    fn single_column_fills_width_at_each_size() {
+        let mut p = crate::config::defaults();
+        p["Grid"]["sets"][0] = json!(["Clock", "Audio", "Weather", "Pad"]);
+        for size in 0..=2 {
+            for bg in [0, 2] {
+                for id in ["Clock", "Audio", "Weather", "Pad"] {
+                    p["Grid"]["style"][0][id] = json!({"size":size,"bgOpacity":bg});
+                }
+                p["Grid"]["single"][0] = json!(true);
+                let d = json!({"o":p});
+                let (width, pages) = layout(&d);
+                for tile in &pages[0].tiles {
+                    assert!((tile.w * tile.z - width).abs() < 0.01);
+                    assert!(tile.x.abs() < 0.01);
+                }
+                p["Grid"]["single"][0] = json!(false);
+                let dual = json!({"o":p});
+                let (_, pages) = layout(&dual);
+                for tile in &pages[0].tiles {
+                    assert!(tile.w * tile.z <= 220.01);
+                }
+            }
+        }
+    }
+    #[test]
+    fn merge_sound_preserves_pages() {
+        let mut g = defaults();
+        g["sets"][0] = json!(["mic", "Clock", "volume"]);
+        g["sets"][1] = json!(["mic"]);
+        g["style"][1] = json!({"mic":{"size":2}});
+        g["breaks"] = json!([1, 2]);
+        g["previous"] = json!(["volume", "mic", "Clock"]);
+        g["previousBreaks"] = json!([2]);
+        migrate(&mut g);
+        migrate(&mut g);
+        assert!(valid(&g));
+        assert_eq!(g["sets"][0], json!(["Clock", "volume"]));
+        assert_eq!(g["sets"][1], json!(["volume"]));
+        assert_eq!(g["style"][1]["volume"]["size"], 2);
+        assert_eq!(g["breaks"], json!([0, 1]));
+        assert_eq!(g["previousBreaks"], json!([1]));
+    }
+    #[test]
     fn retired_components_preserve_remaining_layout() {
         let mut g = defaults();
         g["sets"][0] = json!(["Pad", "buds", "Audio", "world", "Media"]);
@@ -1093,9 +1193,15 @@ mod tests {
         p["Grid"]["slot"] = json!(1);
         p["Grid"]["single"][0] = json!(true);
         p["Grid"]["sets"][0] = json!(["net", "perf", "work", "year", "disk", "ping", "uptime"]);
-        let d = json!({"o":p,"pageHeight":500});
+        let mut d = json!({"o":p,"pageHeight":500});
+        assert_eq!(layout(&d).1.len(), 1);
+        d["o"]["Grid"]["sets"][0]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("temp"));
         let (_, pages) = layout(&d);
         assert_eq!(pages.len(), 2);
+        assert_eq!(pages[1].tiles[0].id, "temp");
         assert!(pages[0].height <= 500.);
         let next = &pages[1].tiles[0];
         assert!(pages[0].height + 16. + next.h * next.z > 500.);
@@ -1121,7 +1227,6 @@ mod tests {
             "perf",
             "temp",
             "uptime",
-            "mic",
             "year",
             "days",
             "work",

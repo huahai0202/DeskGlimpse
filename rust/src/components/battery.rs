@@ -88,13 +88,14 @@ pub(super) fn draw(
     super::View {
         data,
         id,
+        w,
         frame,
         fg: col,
         ..
     }: super::View,
 ) {
     let key = if id == "Pad" { "pad" } else { "audio" };
-    c.hit([0., 0., 216., 68.], format!("expand:{id}"));
+    c.hit([0., 0., w, 68.], format!("expand:{id}"));
     if key == "audio"
         && let Some(items) = data[key]["items"].as_array().filter(|a| a.len() > 1)
     {
@@ -103,7 +104,7 @@ pub(super) fn draw(
             c,
             &items[page],
             key,
-            [0., 4.],
+            [0., 4., w],
             col,
             frame,
             &data["o"],
@@ -111,7 +112,16 @@ pub(super) fn draw(
         );
         return;
     }
-    battery(c, &data[key], key, [0., 4.], col, frame, &data["o"], None);
+    battery(
+        c,
+        &data[key],
+        key,
+        [0., 4., w],
+        col,
+        frame,
+        &data["o"],
+        None,
+    );
 }
 pub fn device_name<'a>(o: &'a V, v: &'a V, pad: bool) -> &'a str {
     let custom = s(&o[if pad { "PadName" } else { "AudioName" }]).trim();
@@ -130,7 +140,7 @@ fn battery(
     c: &mut Canvas,
     v: &V,
     k: &str,
-    [x, y]: [f32; 2],
+    [x, y, w]: [f32; 3],
     col: u32,
     frame: usize,
     o: &V,
@@ -167,7 +177,7 @@ fn battery(
     };
     if let Some((i, count)) = page {
         c.text(
-            [x + 161., y + 34., 55., 16.],
+            [x + w - 55., y + 34., 55., 16.],
             &format!("{} / {}", i + 1, count),
             11.,
             col,
@@ -194,7 +204,7 @@ fn battery(
         o["Motion"] == true,
     );
     c.image([x, y, 49., 41.], k, None, opacity);
-    c.text([x + 58., y, 99., 20.], name, 15., col, true, -1);
+    c.text([x + 58., y, w - 117., 20.], name, 15., col, true, -1);
     if status == "充电中" {
         c.icon([x + 55., y + 23., 13., 13.], '\u{e945}', accent);
         c.fill(
@@ -205,9 +215,8 @@ fn battery(
     } else {
         c.fill([x + 58., y + 27., 6., 6.], 3., accent)
     }
-    let old_font = (pad && !mode.is_empty()).then(|| std::mem::replace(&mut c.font, UI.into()));
     c.text(
-        [x + 71., y + 20., 90., 20.],
+        [x + 71., y + 20., w - 126., 20.],
         &subtitle,
         if pad && !mode.is_empty() { 11. } else { 12. },
         if pct.is_some_and(|i| i <= 20) {
@@ -218,28 +227,25 @@ fn battery(
         true,
         -1,
     );
-    if let Some(font) = old_font {
-        c.font = font;
-    }
     let val = pct.map(|p| format!("{p}%")).unwrap_or_else(|| {
         lvl.and_then(|i| ["空", "低", "中", "满"].get(i as usize))
             .unwrap_or(&"—")
             .to_string()
     });
     if page.is_some() {
-        c.text([x + 163., y + 2., 53., 36.], &val, 22., accent, true, 1);
+        c.text([x + w - 53., y + 2., 53., 36.], &val, 22., accent, true, 1);
     } else {
         c.rolling(
             pad as usize,
-            [x + 163., y + 2., 53., 36.],
+            [x + w - 53., y + 2., 53., 36.],
             &val,
             22.,
             col,
             1,
         );
     }
-    let bar = [x + 3., y + 54., 213., 5.];
-    c.fill([bar[0] - 1., bar[1] - 1., 215., 7.], 3.5, 0x6506111f);
+    let bar = [x + 3., y + 54., w - 3., 5.];
+    c.fill([bar[0] - 1., bar[1] - 1., w - 1., 7.], 3.5, 0x6506111f);
     c.fill(bar, 2.5, if online { 0x889daebb } else { 0xd5c8d3dd });
     let f = pct
         .map(|p| p as f32 / 100.)

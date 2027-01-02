@@ -1,25 +1,41 @@
 <p align="center">
-  <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v4.7.0 · Windows 11 原生 Rust 透明桌面组件">
+  <img src="docs/banner.svg" width="100%" alt="DeskGlimpse v4.8.0 · Windows 11 原生 Rust 透明桌面组件">
 </p>
 
 <p align="center">
-  <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.7.0/DeskGlimpse-Setup-4.7.0-x64.exe"><img src="docs/setup.svg" width="220" alt="下载中文安装版 EXE"></a>
-  <a href="https://github.com/huahai0202/DeskGlimpse/releases/latest/download/DeskGlimpse.exe"><img src="docs/download.svg" width="220" alt="下载单文件版 EXE"></a>
+  <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.8.0/DeskGlimpse-Setup-4.8.0-x64.exe"><img src="docs/setup.svg" width="220" alt="下载中文安装版 EXE"></a>
+  <a href="https://github.com/huahai0202/DeskGlimpse/releases/download/v4.7.0/DeskGlimpse.exe"><img src="docs/download.svg" width="220" alt="下载 v4.7.0 单文件版 EXE"></a>
 </p>
 
 <p align="center">
-  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.7.0">v4.7.0 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">运行说明</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
+  Windows 11 x64 &nbsp; · &nbsp; <a href="https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.8.0">v4.8.0 更新说明与校验值</a> &nbsp; · &nbsp; <a href="rust/README.md">运行说明</a> &nbsp; · &nbsp; <a href="rust/src">Rust 源码</a>
 </p>
 
 **DeskGlimpse** 是一款适用于 Windows 11 的透明桌面工具。你可以把时间、天气和设备电量放在第一页，把番茄钟和系统性能放在第二页，也可以只留一个音乐播放器。滚动鼠标滚轮即可翻页。
 
-**[下载安装版（Windows x64）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.7.0/DeskGlimpse-Setup-4.7.0-x64.exe)** · [下载免安装版](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.7.0/DeskGlimpse.exe) · [更新说明与 SHA-256 校验值](https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.7.0)
+**[下载安装版（Windows x64）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.8.0/DeskGlimpse-Setup-4.8.0-x64.exe)** · [下载免安装版（v4.7.0）](https://github.com/huahai0202/DeskGlimpse/releases/download/v4.7.0/DeskGlimpse.exe) · [更新说明与 SHA-256 校验值](https://github.com/huahai0202/DeskGlimpse/releases/tag/v4.8.0)
 
 双击单个 EXE 即可运行。界面由 Rust、Win32、Direct2D 和 DirectWrite 实现，无需 WebView2 或 .NET。主程序使用普通权限，可选的手柄电量服务也集成在同一文件中。
 
 <p align="center">
   <img src="docs/desktop-4.6.0.png" width="460" alt="DeskGlimpse 双列桌面布局，展示时间、耳机电量、天气、网速、备忘清单、倒数日和双语歌词">
 </p>
+
+## v4.8.0 更新
+
+- **Codex 额度**　通过已登录的 Codex CLI 读取当前账号的 5 小时和每周剩余额度及重置时间。桌面可见时每分钟更新，也可点击刷新。不读取账号凭据文件，不提供账号切换。
+- **交互反馈**　计时器、剪贴板、截图与录屏、额度刷新及设置控件增加悬停和按下反馈。
+- **组件教程**　在「组件」页选中任意组件，点击名称旁的「教程」。和风天气配置页也可直接查看教程并打开控制台。
+- **桌面整理**　入口已移至「布局」顶部，可在旁边查看分页、排序和移除教程。
+- **剪贴板**　桌面显示当前内容筛选类型，点击「查看历史」后读取 Windows 剪贴板历史。
+- **单列布局**　时间和日期左右排列，点击左侧时间打开快捷面板，点击右侧日期打开月历。耳机、手柄电量条和天气温度条跟随可用宽度。系统指标与说明左右对齐，声音控制分为输出和麦克风两栏，移动热点、剪贴板、开机时长和硬件温度各占一行。截图与录屏保留标题下方的两个按钮。
+- **亮度与性能**　单列下可直接点击或拖动前三块可控屏幕的亮度条，松开鼠标后应用。点击标题查看全部屏幕。CPU、GPU 和内存分别显示使用率与进度条。
+- **声音控制**　输出音量和麦克风合并为一个组件，旧布局自动迁移。点击组件标题或蓝牙耳机可分别调节系统默认输出和麦克风音量、切换静音。
+- **弹窗位置**　按点击位置就近打开，优先避开桌面组件和已打开的面板。
+- **时钟快捷面板**　点击桌面时间数字，切换 12 小时制、秒数和日期格式，或直接打开番茄专注、计时器和 Windows 日期时间设置。点击日期仍打开月历。
+- **倒计时**　点选时、分、秒输入数字，两位后自动跳到下一栏。也可用加减按钮和滚轮微调，按回车开始或暂停。
+- **番茄专注**　开始前可以按分钟调整当前阶段。单次调整不改变默认时长。专注使用主题蓝，休息使用薄荷绿，进度条显示四轮进度。
+- **字体**　工具面板、提醒、菜单和整理界面跟随所选字体。
 
 ## v4.7.0 更新
 
@@ -55,7 +71,7 @@
 ## 主要功能
 
 - **独立面板**　拖动详情面板顶部可调整位置，底色和透明度跟随月历。计时器、月历、剪贴板、音量、麦克风、耳机和手柄面板支持置顶。
-- **自由分页**　从 28 个组件中挑选常用项。进入「展开整理」新增页面，跨页拖动组件，或删除空页。第一页没放满也能用下一页。
+- **自由分页**　从 27 个组件中挑选常用项。进入「展开整理」新增页面，跨页拖动组件，或删除空页。第一页没放满也能用下一页。
 - **主题与布局**　六种主题色，支持单列、双列、跨列及每个组件独立的大小、颜色和不透明度。可选择显示器、拖动定位、吸附边缘或锁定位置。
 - **桌面快捷操作**　直接开关移动热点、调整音量、切换麦克风静音。网络延迟可测网关、指定 IPv4，或测量 ChatGPT 网站的 HTTPS 响应时间。
 - **Codex 额度**　通过本机 Cockpit Tools CLI 查看脱敏账号、5 小时和每周剩余额度。浏览账号后需确认才能切换。
@@ -66,7 +82,7 @@
 | 用途 | 可选组件 |
 | --- | --- |
 | 日程与天气 | 时间与日期、天气与气温、全部备忘、倒数日、下班倒计时、休假倒计时 |
-| 设备与音频 | 电脑电量、蓝牙耳机、手柄、音乐播放器、输出音量、麦克风、音频频谱 |
+| 设备与音频 | 电脑电量、蓝牙耳机、手柄、音乐播放器、声音控制（输出与麦克风）、音频频谱 |
 | 专注与时间 | 计时器、番茄钟、久坐提醒、时间进度、开机时长 |
 | 网络与系统 | 实时网速（点 Wi-Fi 打开系统可用网络列表）、网络延迟、移动热点、系统性能、硬件温度、磁盘空间 |
 | 桌面工具 | 剪贴板、屏幕亮度、截图与录屏 |
@@ -78,7 +94,7 @@
 
 1. 启动程序，按 <kbd>Win</kbd> + <kbd>D</kbd> 查看桌面。右键组件打开「设置」或退出。
 2. 在「组件」里添加、移除或拖动排序。选中卡片即可预览，在「功能」中设置参数，在「外观」中调整样式。「高级」按需显示。点击「仅显示此项」可单独显示一个组件。
-3. 点击「展开整理」管理页面。将组件拖到目标页，点击「完成整理」，再按 <kbd>Ctrl</kbd> + <kbd>S</kbd> 保存。
+3. 在「布局」顶部点击「展开整理」管理页面。将组件拖到目标页，点击「完成整理」，再按 <kbd>Ctrl</kbd> + <kbd>S</kbd> 保存。
 4. 在「外观」调整字体、缩放和透明度，在「布局」调整显示器、位置和间距，在「通用」管理登录启动、节能和动画。
 5. 点击日期打开月历，选中一天可写备忘、设置休息日或倒数日。全部备忘支持同日多条、滚动浏览和勾选完成。
 
@@ -94,7 +110,7 @@
 
 ## 一个程序，两种运行方式
 
-**安装版**　退出桌面程序，运行 DeskGlimpse-Setup-4.7.0-x64.exe。安装向导使用 .NET Framework 4.8，默认按当前用户安装。旧 MSI 版请先卸载或选择不同目录。新版可通过 Windows「已安装的应用」修复或卸载。
+**安装版**　退出桌面程序，运行 DeskGlimpse-Setup-4.8.0-x64.exe。安装向导使用 .NET Framework 4.8，默认按当前用户安装。旧 MSI 版请先卸载或选择不同目录。新版可通过 Windows「已安装的应用」修复或卸载。
 
 **免安装版**　双击 `DeskGlimpse.exe` 以普通权限显示桌面组件。时钟、天气、音乐、耳机和手柄 DInput 模式都可直接使用。
 

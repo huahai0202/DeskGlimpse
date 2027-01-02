@@ -310,10 +310,25 @@ fn inspector(
     let fw = width - 72.;
     let height = 444.;
     c.boxed([x, y, w, height], 16., 0x77101b2b, 0x30ffffff);
+    let tutorial = crate::form::guide::available(sel);
+    if tutorial {
+        button(
+            c,
+            [edge - 145., y + 15., 57., 28.],
+            &format!("guide:{sel}"),
+            "教程",
+            false,
+        );
+    }
     let col = style(p, sel, "color");
     badge(c, sel, start, y + 13., 32., COLORS[col]);
     c.text(
-        [start + 41., y + 8., w - 150., 42.],
+        [
+            start + 41.,
+            y + 8.,
+            w - if tutorial { 221. } else { 158. },
+            42.,
+        ],
         title,
         14.,
         WHITE,
@@ -754,7 +769,7 @@ fn inspector(
     let hint = match sel {
         "work" => "每次调整 15 分钟，支持跨夜",
         "timer" => "运行中的倒计时不受影响",
-        "mic" => "关闭快捷静音后，单击打开声音面板",
+        "volume" => "关闭快捷静音后，单击麦克风打开声音面板",
         "brightness" => "在操作面板中分别调节各块屏幕",
         "clipboard" => "仅在展开操作面板时读取剪贴板历史",
         "focus" => "预设时间为专注分钟数 / 休息分钟数",

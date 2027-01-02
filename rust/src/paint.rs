@@ -63,6 +63,14 @@ fn theme_preserves_semantics() {
 pub const INK: u32 = 0xff14283b;
 pub const LINE: u32 = 0x32ffffff;
 pub const UI: &str = "Microsoft YaHei UI";
+pub fn selected_font(p: &crate::V) -> String {
+    p["Font"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(UI)
+        .to_owned()
+}
 pub fn hwnd(w: &Window) -> HWND {
     HWND(w.hwnd() as _)
 }
@@ -577,6 +585,50 @@ impl Canvas {
                 hint: tip.into(),
             })
         }
+    }
+    // Hits are already clipped and transformed into window coordinates. Use only
+    // the topmost one so nested controls and modal dialogs never light up twice.
+    pub fn pointer_feedback(&mut self, pressed: &str) {
+        let Some(hit) = self.hovered() else { return };
+        let cmd = hit.cmd.as_str();
+        if cmd.is_empty()
+            || matches!(cmd, "guide_body" | "disabled" | "scroll" | "drag")
+            || [
+                "tile:",
+                "arrange:",
+                "edit:",
+                "grid:opacity:",
+                "grid:bgOpacity:",
+            ]
+            .iter()
+            .any(|p| cmd.starts_with(p))
+        {
+            return;
+        }
+        let b = hit.b;
+        let down = cmd == pressed;
+        let slider = cmd.starts_with("level:") || cmd == "component:Media:seek";
+        let button = matches!(
+            cmd,
+            "timer_toggle" | "snip" | "record" | "component:codex:refresh" | "clipboard_history"
+        );
+        if !button && !slider && (b[3] > 48. || b[3] < 12.) {
+            return;
+        }
+        let old = self.tr;
+        self.tr = [0., 0., 1.];
+        let radius = (b[3] * 0.27).min(10.);
+        let (fill, stroke) = if down {
+            (0x40061624, 0xa594d7ff)
+        } else if button {
+            (0x324aaeff, 0x98b4e4ff)
+        } else if slider {
+            (0x165bbcff, 0x505dbfff)
+        } else {
+            (0x105dbaff, 0x3eace0ff)
+        };
+        self.boxed(b, radius, fill, stroke);
+        self.tr = old;
     }
     pub fn hovered(&self) -> Option<&Hit> {
         self.hits.iter().rev().find(|h| inside(h.b, self.mouse))

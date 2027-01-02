@@ -270,50 +270,72 @@ fn origin(a: Rect, sw: i32, sh: i32, dpi: f64, o: &V, missing: bool) -> (i32, i3
     };
     clamp_xy(a, sw, sh, x, y)
 }
-pub fn avoid_pinned(w: &Window, area: Rect, panels: &[Rect]) {
-    let r = rect(w);
-    let (width, height) = (r.right - r.left, r.bottom - r.top);
-    let free = |x: i32, y: i32| {
-        panels
-            .iter()
-            .all(|p| x >= p.right || x + width <= p.left || y >= p.bottom || y + height <= p.top)
+fn popup_xy(
+    area: Rect,
+    desk: Rect,
+    panels: &[Rect],
+    (w, h): (i32, i32),
+    gap: i32,
+    (ax, ay): (i32, i32),
+) -> (i32, i32) {
+    let ax = ax.clamp(desk.left, desk.right);
+    let ay = ay.clamp(desk.top, desk.bottom);
+    let obstacles = std::iter::once(&desk).chain(panels);
+    let xs = std::iter::once(ax - w / 2).chain(
+        obstacles
+            .clone()
+            .flat_map(|r| [r.left - w - gap, r.right + gap]),
+    );
+    let ys = std::iter::once((ay - 4 * gap).max(desk.top)).chain(
+        obstacles
+            .clone()
+            .flat_map(|r| [r.top - h - gap, r.bottom + gap]),
+    );
+    xs.flat_map(|x| ys.clone().map(move |y| (x, y)))
+        .map(|(x, y)| clamp_xy(area, w, h, x, y))
+        .min_by_key(|&(x, y)| {
+            let overlap = obstacles
+                .clone()
+                .map(|r| {
+                    let dx = (r.right.min(x + w) - r.left.max(x)).max(0);
+                    let dy = (r.bottom.min(y + h) - r.top.max(y)).max(0);
+                    i64::from(dx) * i64::from(dy)
+                })
+                .sum::<i64>();
+            let dx = i64::from(ax - ax.clamp(x, x + w));
+            let dy = i64::from(ay - ay.clamp(y, y + h));
+            (
+                overlap,
+                dx * dx + dy * dy,
+                (y + 4 * gap).abs_diff(ay),
+                (x + w / 2).abs_diff(ax),
+            )
+        })
+        .unwrap()
+}
+#[test]
+fn popup_follows_clicked_row_and_avoids_pins() {
+    let area = Rect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1200,
     };
-    if free(r.left, r.top) {
-        return;
-    }
-    let gap = (8. * w.scale_factor()) as i32;
-    let xs = std::iter::once(r.left).chain(
-        panels
-            .iter()
-            .flat_map(|p| [p.left - width - gap, p.right + gap]),
-    );
-    let ys = std::iter::once(r.top).chain(
-        panels
-            .iter()
-            .flat_map(|p| [p.bottom + gap, p.top - height - gap]),
-    );
-    let pos = xs
-        .flat_map(|x| ys.clone().map(move |y| (x, y)))
-        .map(|(x, y)| clamp_xy(area, width, height, x, y))
-        .filter(|&(x, y)| free(x, y))
-        .min_by_key(|&(x, y)| x.abs_diff(r.left) + y.abs_diff(r.top));
-    let (x, y) = pos.unwrap_or_else(|| {
-        let offset = gap * 4 * (panels.len() as i32 % 10 + 1);
-        let x = if r.left + width + offset <= area.right {
-            r.left + offset
-        } else {
-            r.left - offset
-        };
-        let y = if r.top + height + offset <= area.bottom {
-            r.top + offset
-        } else {
-            r.top - offset
-        };
-        clamp_xy(area, width, height, x, y)
-    });
-    unsafe {
-        SetWindowPos(w.hwnd(), 0, x, y, 0, 0, 0x15);
-    }
+    let desk = Rect {
+        left: 1420,
+        top: 10,
+        right: 1910,
+        bottom: 800,
+    };
+    let pos = |others: &[Rect]| popup_xy(area, desk, others, (400, 300), 8, (1500, 42));
+    assert_eq!(pos(&[]), (1012, 10));
+    let pin = Rect {
+        left: 1012,
+        top: 10,
+        right: 1412,
+        bottom: 310,
+    };
+    assert_eq!(pos(&[pin]), (1012, 318));
 }
 // Preserve the dragged position when switching pages or changing panel size.
 pub fn resize_panel(w: &Window, width: f64, height: f64) {
@@ -335,30 +357,29 @@ pub fn resize_panel(w: &Window, width: f64, height: f64) {
         SetWindowPos(w.hwnd(), 0, x, y, sw, sh, 0x14);
     }
 }
-pub fn position(w: &Window, width: f64, height: f64, under: Option<&Window>, m: &Screen, o: &V) {
+pub fn position(
+    w: &Window,
+    width: f64,
+    height: f64,
+    under: Option<(&Window, &[Rect])>,
+    m: &Screen,
+    o: &V,
+) {
     let dpi = w.scale_factor();
     let a = m.work;
     let sw = ((width * dpi).ceil() as i32).clamp(1, (a.right - a.left).max(1));
     let sh = ((height * dpi).ceil() as i32).clamp(1, (a.bottom - a.top).max(1));
     let missing = o["Screen"] != "" && o["Screen"] != m.id.as_str();
-    let (x, y) = if let Some(parent) = under {
+    let (x, y) = if let Some((parent, panels)) = under {
         let r = rect(parent);
-        let gap = (6. * dpi) as i32;
-        let x = if r.left + r.right < a.left + a.right {
-            r.left
-        } else {
-            r.right - sw
-        };
-        let below = r.bottom + gap;
-        if below + sh <= a.bottom {
-            clamp_xy(a, sw, sh, x, below)
-        } else if r.top - gap - sh >= a.top {
-            clamp_xy(a, sw, sh, x, r.top - gap - sh)
-        } else if r.left - a.left >= sw + gap {
-            clamp_xy(a, sw, sh, r.left - sw - gap, r.top)
-        } else {
-            clamp_xy(a, sw, sh, r.right + gap, r.top)
-        }
+        popup_xy(
+            a,
+            r,
+            panels,
+            (sw, sh),
+            (8. * dpi) as i32,
+            pointer().unwrap_or((r.left, r.top)),
+        )
     } else {
         origin(a, sw, sh, dpi, o, missing)
     };

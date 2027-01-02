@@ -61,6 +61,14 @@ impl Focus {
         if let Some(t) = self.deadline {
             self.remaining = t.saturating_duration_since(now).as_secs_f64().ceil() as u64;
         }
+        if matches!(cmd, "more" | "less") && !expired && self.deadline.is_none() && !self.paused {
+            let upper = if self.long { 1440 } else { 480 };
+            self.duration = self
+                .duration
+                .saturating_add_signed(if cmd == "more" { 60 } else { -60 })
+                .clamp(60, upper * 60);
+            self.remaining = self.duration;
+        }
         if cmd == "focus" && !expired {
             self.paused = self.deadline.is_some();
             self.deadline = if self.paused {
@@ -102,6 +110,7 @@ impl Focus {
             ("休息", short)
         };
         json!({
+            "editable":!running && !self.paused,
             "quick":!running && !self.paused && !self.rest,
             "progress":1.-self.remaining as f64/self.duration as f64,
             "title":if self.long {"长休息"} else if self.rest {"短休息"} else {"番茄专注"},
@@ -114,6 +123,18 @@ impl Focus {
             "canExtend":self.duration<=24*3600-300
         })
     }
+}
+
+#[test]
+fn per_session_adjustment_does_not_change_defaults() {
+    let mut f = Focus::default();
+    let at = Instant::now();
+    assert_eq!(f.at("25/5", "less", at)["text"], "24:00");
+    f.at("25/5", "focus", at);
+    assert_eq!(f.at("25/5", "more", at)["text"], "24:00");
+    assert_eq!(f.at("25/5", "reset", at)["text"], "25:00");
+    f.at("25/5", "skip", at);
+    assert_eq!(f.at("25/5", "more", at)["text"], "06:00");
 }
 
 #[test]

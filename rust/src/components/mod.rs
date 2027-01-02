@@ -28,7 +28,6 @@ pub enum Sampler {
     Sit,
     Year,
     Volume,
-    Mic,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Probe {

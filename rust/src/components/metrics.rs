@@ -16,7 +16,13 @@ pub(super) fn draw(
         ..
     }: super::View,
 ) {
-    c.hit([0., 0., w, 22.], format!("expand:{id}"));
+    let wide = crate::grid::single_row(&d["o"], w);
+    let inline = wide && matches!(id, "uptime" | "temp" | "hotspot");
+    let ty = if inline { 7. } else { 0. };
+    c.hit(
+        [0., 0., w, if inline { h } else { 22. }],
+        format!("expand:{id}"),
+    );
     let v = &d["samples"][id];
     let p = &d["o"];
     let data = |k: &str| s(&v[k]);
@@ -56,7 +62,7 @@ pub(super) fn draw(
             c,
             id,
             0.,
-            0.,
+            ty,
             22.,
             if fg == INK || style(p, id, "color") != 0 {
                 accent
@@ -69,7 +75,7 @@ pub(super) fn draw(
         } else {
             30.
         };
-        c.song_text([29., 0., width, 22.], title, 13., accent, true);
+        c.song_text([29., ty, width, 22.], title, 13., accent, true);
     };
     if matches!(id, "holiday" | "days") {
         c.hit(
@@ -91,21 +97,26 @@ pub(super) fn draw(
             49.
         };
         let available = if on.is_some() { edge - 52. } else { edge - 5. };
-        c.song_text([0., 25., available, 32.], label, 12., fg, true);
+        let y = if wide { 2. } else { 25. };
+        if wide {
+            c.text([90., y, available - 95., 32.], label, 12., fg, true, 1);
+        } else {
+            c.song_text([0., y, available, 32.], label, 12., fg, true);
+        }
         if let Some(enabled) = on {
             let x = edge - 47.;
             c.fill(
-                [x, 31., 38., 20.],
+                [x, y + 6., 38., 20.],
                 10.,
                 if enabled { accent } else { 0x858694a1 },
             );
             c.fill(
-                [x + if enabled { 21. } else { 3. }, 34., 14., 14.],
+                [x + if enabled { 21. } else { 3. }, y + 9., 14., 14.],
                 7.,
                 if enabled && fg != INK { INK } else { WHITE },
             );
             c.hit(
-                [x - 4., 25., 46., 32.],
+                [x - 4., y, 46., 32.],
                 if enabled {
                     "component:hotspot:hotspot_off"
                 } else {
@@ -114,13 +125,22 @@ pub(super) fn draw(
             );
         }
         if p["HotspotShortcut"] != false {
-            action(c, [edge, 25., 48., 32.], "hotspot_settings", "系统");
+            action(c, [edge, y, 48., 32.], "hotspot_settings", "系统");
         }
         return;
     }
     if v.is_null() {
         header(c, name(id));
-        c.fill([1., 35., w * 0.45, 5.], 2.5, (fg & 0xffffff) | 0x36_000000);
+        c.fill(
+            [
+                if inline { w * 0.55 } else { 1. },
+                if inline { 16. } else { 32. },
+                w * 0.45,
+                5.,
+            ],
+            2.5,
+            (fg & 0xffffff) | 0x36_000000,
+        );
         return;
     }
     if id == "spectrum" && v.is_array() {
@@ -155,11 +175,61 @@ pub(super) fn draw(
     let line = |c: &mut Canvas, y: f32, t: &str, size: f32| {
         c.song_text([1., y, w - 2., 23.], t, size, fg, true)
     };
+    let pair = |c: &mut Canvas, a: &str, b: &str, size: f32| {
+        let split = if b.is_empty() { w } else { w * 0.52 };
+        c.text([0., 23., split - 3., 26.], a, size, fg, true, -1);
+        if !b.is_empty() {
+            c.text([split, 23., w - split, 26.], b, 12., muted, false, 1);
+        }
+    };
     match id {
+        "temp" | "uptime" if wide => {
+            let mut label = value.to_string();
+            if id == "uptime" && p["UptimeCompact"] == true {
+                label = label.replace(" 小时 ", "h  ").replace(" 分", "m");
+            }
+            if id == "temp" && p["TempF"] == true {
+                label = fahrenheit(value);
+            }
+            c.text([96., 0., w - 97., h], &label, 15., fg, true, 1);
+        }
+        "disk" | "ping" | "work" | "sit" | "year" if wide => {
+            let detail = if id == "year" && p["YearDetail"] == false {
+                ""
+            } else {
+                data("sub")
+            };
+            if id == "sit" {
+                c.hit([0., 22., w, h - 22.], "component:sit:sit");
+                pair(c, value, detail, 15.);
+            } else if id == "year"
+                && let Some((day, month)) = detail.split_once("   ")
+            {
+                for (i, item) in [value, month, day].into_iter().enumerate() {
+                    c.text(
+                        [w * i as f32 / 3., 23., w / 3., 26.],
+                        item,
+                        if i == 0 { 15. } else { 13. },
+                        fg,
+                        i == 0,
+                        i as i32 - 1,
+                    );
+                }
+            } else {
+                pair(c, value, detail, if id == "ping" { 17. } else { 15. });
+            }
+            if id != "year" || p["YearBar"] != false {
+                progress(c, 0., h - 3.5, w);
+            }
+        }
         "power" => {
             c.hit([0., 0., w, h], "power_settings");
-            line(c, 22., value, 15.);
-            c.song_text([0., 44., w, 18.], data("sub"), 11., muted, false);
+            if wide {
+                pair(c, value, data("sub"), 15.);
+            } else {
+                line(c, 22., value, 15.);
+                c.song_text([0., 44., w, 18.], data("sub"), 11., muted, false);
+            }
             if v["limit"].is_number() {
                 let pitch = (w + 3.) / 5.;
                 for (i, (n, label)) in [
@@ -172,7 +242,12 @@ pub(super) fn draw(
                 .iter()
                 .enumerate()
                 {
-                    let b = [pitch * i as f32, 64., pitch - 3., 23.];
+                    let b = [
+                        pitch * i as f32,
+                        if wide { 51. } else { 64. },
+                        pitch - 3.,
+                        23.,
+                    ];
                     if v["limit"] == *n {
                         c.fill(b, 6., (accent & 0xffffff) | 0x55000000);
                     }
@@ -181,20 +256,54 @@ pub(super) fn draw(
             }
             progress(c, 0., h - 3.5, w);
         }
-        "volume" => {
-            let pitch = (w + 4.) / 4.;
-            for (i, (k, l)) in [
-                ("down", "−"),
-                ("mute", value),
-                ("up", "＋"),
-                ("output", "输出"),
+        "volume" if wide => {
+            let split = w * 0.55;
+            for (i, (x, width, label, row)) in [
+                (0., split - 9., "输出", v),
+                (split + 9., w - split - 9., "麦克风", &v["input"]),
             ]
-            .iter()
+            .into_iter()
             .enumerate()
             {
-                action(c, [pitch * i as f32, 25., pitch - 4., 27.], k, l)
+                let b = [x, 28., width, 35.];
+                let key = if i == 0 { "mute" } else { "mic" };
+                if i == 0 {
+                    action(c, [x, 28., 27., 35.], "down", "−");
+                    action(c, [x + width - 27., 28., 27., 35.], "up", "＋");
+                }
+                let mid = if i == 0 {
+                    [x + 30., 28., width - 60., 35.]
+                } else {
+                    b
+                };
+                let text = format!("{} {}", label, row["text"].as_str().unwrap_or("—"));
+                if i == 1 && p["MicTap"] == false {
+                    c.text(mid, &text, 12., accent, true, 0);
+                    c.hit(mid, "expand:volume");
+                } else {
+                    action(c, mid, key, &text);
+                }
+                c.fill([x, 69., width, 3.5], 1.75, (fg & 0xffffff) | 0x37000000);
+                let f = row["progress"].as_f64().unwrap_or(0.).clamp(0., 1.) as f32;
+                if f > 0. {
+                    c.fill([x, 69., width * f, 3.5], 1.75, accent);
+                }
             }
-            progress(c, 0., h - 3.5, w);
+        }
+        "volume" => {
+            c.text([0., 25., 45., 27.], "输出", 12., fg, true, -1);
+            action(c, [46., 25., 29., 27.], "down", "−");
+            action(c, [79., 25., w - 112., 27.], "mute", value);
+            action(c, [w - 29., 25., 29., 27.], "up", "＋");
+            c.text([0., 58., 45., 27.], "麦克风", 12., fg, true, -1);
+            let b = [46., 58., w - 46., 27.];
+            let input = v["input"]["text"].as_str().unwrap_or("—");
+            if p["MicTap"] == false {
+                c.text(b, input, 12., accent, true, 0);
+                c.hit([0., 56., w, 32.], "expand:volume");
+            } else {
+                action(c, b, "mic", input);
+            }
         }
         "focus" => {
             c.hit([0., 0., w, h], "expand:focus");
@@ -203,7 +312,7 @@ pub(super) fn draw(
             } else if v["rest"] == true {
                 0xff79e5bc
             } else {
-                0xffffaf83
+                accent
             };
             let round = v["round"].as_u64().unwrap_or(1);
             for i in 0..4 {
@@ -217,19 +326,27 @@ pub(super) fn draw(
                     },
                 );
             }
+            if wide {
+                c.text([0., 22., 92., 36.], value, 25., fg, true, -1);
+                c.text(
+                    [94., 22., w - 162., 36.],
+                    data("next"),
+                    11.,
+                    muted,
+                    false,
+                    0,
+                );
+                action(c, [w - 64., 24., 64., 32.], "focus", data("sub"));
+                progress(c, 0., h - 3.5, w);
+                return;
+            }
             c.text([0., 22., w - 59., 38.], value, 26., fg, true, -1);
             action(c, [w - 54., 26., 54., 30.], "focus", data("sub"));
             c.text([0., 57., w, 19.], data("next"), 11., muted, false, -1);
             progress(c, 0., h - 3.5, w);
         }
-        "mic" | "sit" => {
+        "sit" => {
             line(c, 22., value, 15.);
-            if id == "mic" && p["MicTap"] == false {
-                c.song_text([1., 44., w - 2., 17.], "点击展开", 11., muted, false);
-                progress(c, 0., h - 3.5, w);
-                c.hit([0., 22., w, h - 22.], "expand:mic");
-                return;
-            }
             c.song_text([1., 44., w - 2., 17.], data("sub"), 11., muted, false);
             progress(c, 0., h - 3.5, w);
             c.hit([0., 22., w, h - 22.], format!("component:{id}:{id}"))
@@ -278,20 +395,7 @@ pub(super) fn draw(
         "temp" if value.contains("°C") => {
             let converted;
             let value = if p["TempF"] == true {
-                converted = value
-                    .split("   ")
-                    .map(|item| {
-                        item.trim_end_matches("°C")
-                            .rsplit_once(' ')
-                            .and_then(|(name, n)| {
-                                n.parse::<f32>()
-                                    .ok()
-                                    .map(|c| format!("{name} {:.0}°F", c * 1.8 + 32.))
-                            })
-                            .unwrap_or_else(|| item.to_owned())
-                    })
-                    .collect::<Vec<_>>()
-                    .join("   ");
+                converted = fahrenheit(value);
                 &converted
             } else {
                 value
@@ -348,6 +452,52 @@ pub(super) fn draw(
                 (false, true) => gpu,
                 _ => "",
             };
+            if wide {
+                let (used, free) = data("sub").split_once('·').unwrap_or((data("sub"), ""));
+                let stats = [
+                    ("CPU", cpu, p["PerfCpu"] != false),
+                    ("GPU", gpu, p["PerfGpu"] != false),
+                    ("内存", used, p["PerfMemory"] != false),
+                ];
+                let count = stats.iter().filter(|s| s.2).count();
+                if count == 0 {
+                    return;
+                }
+                if p["PerfMemory"] != false {
+                    c.text(
+                        [112., 0., w - 112., 22.],
+                        free.trim(),
+                        11.5,
+                        muted,
+                        false,
+                        1,
+                    );
+                }
+                let pitch = (w + 14.) / count as f32;
+                for (i, (label, raw, _)) in stats.into_iter().filter(|s| s.2).enumerate() {
+                    let x = i as f32 * pitch;
+                    let width = pitch - 14.;
+                    let value = raw.split_whitespace().last().unwrap_or("—");
+                    c.text([x, 27., width * 0.44, 25.], label, 12., muted, true, -1);
+                    c.text(
+                        [x + width * 0.44, 27., width * 0.56, 25.],
+                        value,
+                        16.,
+                        fg,
+                        true,
+                        1,
+                    );
+                    c.fill([x, 59., width, 5.], 2.5, (fg & 0xffffff) | 0x37000000);
+                    if let Some(n) = value
+                        .strip_suffix('%')
+                        .and_then(|s| s.parse::<f32>().ok())
+                        .filter(|n| *n > 0.)
+                    {
+                        c.fill([x, 59., width * n.min(100.) / 100., 5.], 2.5, accent);
+                    }
+                }
+                return;
+            }
             if !main.is_empty() {
                 line(
                     c,
@@ -437,4 +587,21 @@ fn bars(c: &Canvas, v: &V, [x, y, w, h]: Box4, color: u32, centered: bool) {
             )
         }
     }
+}
+
+fn fahrenheit(value: &str) -> String {
+    value
+        .split("   ")
+        .map(|item| {
+            item.trim_end_matches("°C")
+                .rsplit_once(' ')
+                .and_then(|(name, n)| {
+                    n.parse::<f32>()
+                        .ok()
+                        .map(|c| format!("{name} {:.0}°F", c * 1.8 + 32.))
+                })
+                .unwrap_or_else(|| item.to_owned())
+        })
+        .collect::<Vec<_>>()
+        .join("   ")
 }

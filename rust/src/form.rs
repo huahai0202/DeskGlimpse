@@ -1,3 +1,4 @@
+pub(crate) mod guide;
 use crate::{V, desktop, devices::wide, json, paint::*, ui::*};
 use tao::window::Window;
 use windows::{
@@ -411,6 +412,9 @@ impl Form {
         false
     }
     pub fn wheel(&mut self, dy: f32) {
+        if self.popup.starts_with("guide:") {
+            return;
+        }
         if self.popup.is_empty() {
             self.pos = (self.pos + dy).clamp(0., self.max)
         } else {
@@ -442,6 +446,22 @@ impl Form {
     pub fn action<'a>(&mut self, cmd: &'a str) -> &'a str {
         let (op, k) = cmd.split_once(':').unwrap_or((cmd, ""));
         let i = k.parse::<usize>().unwrap_or_default();
+        match op {
+            "guide" if guide::available(k) => {
+                self.popup = cmd.into();
+                return "";
+            }
+            "guide_body" => return "",
+            "guide_close" => {
+                self.popup.clear();
+                return "";
+            }
+            "guide_weather" => {
+                self.popup.clear();
+                return self.action("details:Weather");
+            }
+            _ => {}
+        }
         if !matches!(op, "preview" | "") {
             self.note.clear();
         }
@@ -987,14 +1007,20 @@ impl Form {
             let mark = c.hits.len();
             widget(c, d, frame, true);
             c.tr = [0., 0., 1.];
-            c.font = UI.into();
+            c.font = selected_font(&self.draft);
             c.shadow = 0;
-            // Allow the calendar in the live preview without sending playback commands.
-            let date = c.hits[mark..].iter().find(|h| h.cmd == "calendar").cloned();
-            c.hits.truncate(mark);
-            if let Some(hit) = date {
-                c.hits.push(hit)
-            }
+            // Keep the clock shortcuts but suppress unrelated preview actions.
+            let shortcuts: Vec<_> = c
+                .hits
+                .drain(mark..)
+                .filter_map(|mut hit| {
+                    if hit.cmd == "expand:Clock" {
+                        hit.cmd = "tool:Clock".into();
+                    }
+                    matches!(hit.cmd.as_str(), "calendar" | "tool:Clock").then_some(hit)
+                })
+                .collect();
+            c.hits.extend(shortcuts);
             c.text(
                 [x + width - 78., y + 7., 62., 16.],
                 &format!("{}%", self.draft["Scale"]),
@@ -1042,6 +1068,39 @@ impl Form {
             let l = x + 17.;
             let r = w - l;
             let ww = r - l;
+            c.boxed([x, y, width, 78.], 14., 0x224c9fdb, 0x618ecbff);
+            c.icon([l, y + 15., 18., 18.], '\u{e80a}', ACC);
+            c.text(
+                [l + 26., y + 8., ww - 151., 30.],
+                "桌面整理",
+                15.,
+                WHITE,
+                true,
+                -1,
+            );
+            c.text(
+                [l, y + 38., ww - 130., 28.],
+                "跨页拖动、排序或移除组件",
+                12.,
+                MUTED,
+                false,
+                -1,
+            );
+            button(
+                c,
+                [r - 116., y + 18., 116., 42.],
+                "board:open",
+                "展开整理",
+                true,
+            );
+            button(
+                c,
+                [l + 98., y + 10., 54., 26.],
+                "guide:layout",
+                "教程",
+                false,
+            );
+            y += 92.;
             self.card(c, [x, y, width], "显示器与位置", '\u{e7f4}', &[], 173.);
             button(c, [r - 88., y + 10., 88., 27.], "home", "恢复默认", false);
             let monitor = desktop::screen(&self.screens, &self.draft);
@@ -1184,6 +1243,13 @@ impl Form {
             }
             let first_row = y;
             self.card(c, [x, y, width], "和风天气", '\u{e753}', &[], 244.);
+            button(
+                c,
+                [r - 92., y + 8., 92., 28.],
+                "guide:Weather",
+                "配置教程",
+                false,
+            );
             for (k, label, dy, val) in [
                 ("host", "API Host", 44., self.host.clone()),
                 (
@@ -1325,18 +1391,8 @@ impl Form {
         scroll(c, top, view, self.pos, self.max);
         let footer = h;
         c.fill([x, footer - 62., width, 1.], 0., LINE);
-        if self.tab == 4 {
-            button(
-                c,
-                [x, footer - 49., 112., 36.],
-                "board:open",
-                "展开整理",
-                false,
-            );
-        }
-        let offset = if self.tab == 4 { 122. } else { 0. };
         c.text(
-            [x + offset, footer - 58., width - 196. - offset, 51.],
+            [x, footer - 58., width - 196., 51.],
             &self.note,
             12.,
             ACC,
@@ -1357,6 +1413,10 @@ impl Form {
             "保存",
             true,
         );
+        if let Some(id) = self.popup.strip_prefix("guide:") {
+            guide::draw(c, id, self.tab == 2);
+            return;
+        }
         if !self.popup.is_empty() {
             let items = if self.popup == "fonts" {
                 &self.fonts
