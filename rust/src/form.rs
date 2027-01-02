@@ -434,6 +434,16 @@ impl Form {
         let Some((t, _, _)) = self.transition.as_ref() else {
             return 1.;
         };
+        if self
+            .transition
+            .as_ref()
+            .is_some_and(|(_, cmd, _)| cmd.starts_with("page_effect:"))
+        {
+            return (t.elapsed().as_secs_f32()
+                * self.draft["Speed"].as_f64().unwrap_or(100.) as f32
+                / 42.)
+                .min(1.);
+        }
         1. - (1.
             - (t.elapsed().as_secs_f32() * self.draft["Speed"].as_f64().unwrap_or(100.) as f32
                 / 18.)
@@ -469,6 +479,10 @@ impl Form {
             self.transition = Some((std::time::Instant::now(), cmd.into(), self.tab))
         }
         match op {
+            "page_effect" if i < crate::grid::PAGE_EFFECTS.len() => {
+                self.draft["PageEffect"] = json!(i);
+                self.transition = Some((std::time::Instant::now(), cmd.into(), self.tab));
+            }
             "section" => {
                 self.section = i.min(2);
                 if !self.pinned {
@@ -1209,6 +1223,52 @@ impl Form {
                 154.,
             );
             y = b + 168.;
+            self.card(c, [x, y, width], "翻页动画", '\u{e8ab}', &[], 126.);
+            let effect = self.draft["PageEffect"].as_u64().unwrap_or(0);
+            let enabled = self.draft["Motion"] == true;
+            let t = if enabled
+                && effect != 4
+                && self
+                    .transition
+                    .as_ref()
+                    .is_some_and(|(_, cmd, _)| cmd.starts_with("page_effect:"))
+            {
+                self.progress()
+            } else {
+                1.
+            };
+            crate::grid::page_preview(
+                c,
+                x + width - 87.,
+                y + 12.,
+                effect,
+                t * t * (6. - 8. * t + 3. * t * t),
+            );
+            c.text(
+                [l, y + 35., ww - 82., 23.],
+                if !enabled {
+                    "请先打开上方的「启用动画」"
+                } else if effect == 4 {
+                    "仅关闭桌面翻页动画"
+                } else {
+                    "点击样式预览，滚轮或点击页码切换"
+                },
+                12.,
+                MUTED,
+                false,
+                -1,
+            );
+            let pitch = (ww + 6.) / crate::grid::PAGE_EFFECTS.len() as f32;
+            for (n, label) in crate::grid::PAGE_EFFECTS.iter().enumerate() {
+                button(
+                    c,
+                    [l + n as f32 * pitch, y + 71., pitch - 6., 36.],
+                    &format!("page_effect:{n}"),
+                    label,
+                    effect == n as u64,
+                );
+            }
+            y += 140.;
             self.card(c, [x, y, width], "运行状态", '\u{e9d9}', &[], 100.);
             y += 50.;
             c.text(

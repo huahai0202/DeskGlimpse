@@ -32,7 +32,7 @@
         <rect x="7" y="22" width="9" height="7" rx="2"/>
         <path d="M18 7a11 11 0 0 1 0 22Z"/>
       </g>
-      <text x="48" y="13" fill="#a8d9ff" font-size="15" letter-spacing="2.5" font-weight="bold">WINDOWS 11   /   RUST   /   v4.8.0</text>
+      <text x="48" y="13" fill="#a8d9ff" font-size="15" letter-spacing="2.5" font-weight="bold">WINDOWS 11   /   RUST   /   v4.8.1</text>
       <text y="87" x="-4" font-size="63" font-weight="bold" letter-spacing="-2">Desk<tspan fill="#8acfff">Glimpse</tspan></text>
       <text y="134" font-size="23" fill="#dcecf9">27 个透明桌面组件，自由组合与分页</text>
     </g>

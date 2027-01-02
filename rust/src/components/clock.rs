@@ -98,12 +98,8 @@ pub(super) fn draw(
         let split = w * 0.66;
         let time = [0., 0., split, h];
         let date = [split, 0., w - split, h];
-        for (b, cmd) in [(time, "expand:Clock"), (date, "calendar")] {
-            c.hit(b, cmd);
-            if c.hovered().is_some_and(|hit| hit.cmd == cmd) {
-                c.fill(b, 8., if dark { 0x18132739 } else { 0x17ffffff });
-            }
-        }
+        c.hit(time, "expand:Clock");
+        c.hit(date, "calendar");
         let size = match (short, seconds) {
             (true, true) => split / 7.2,
             (false, false) => split / 3.2,
@@ -143,14 +139,7 @@ pub(super) fn draw(
     let date = [x, y + 39., 144., 26.];
     let time = [0., 0., 144., y + 39.];
     c.hit(time, "expand:Clock");
-    if c.hovered().is_some_and(|hit| hit.cmd == "expand:Clock") {
-        c.fill(time, 8., if dark { 0x18132739 } else { 0x17ffffff });
-    }
     c.hit(date, "calendar");
-    let hot = c.hovered().is_some_and(|hit| hit.cmd == "calendar");
-    if hot {
-        c.fill(date, 6., if dark { 0x18132739 } else { 0x17ffffff });
-    }
     c.icon(
         [x + 68., y + 45., 17., 14.],
         '\u{e787}',

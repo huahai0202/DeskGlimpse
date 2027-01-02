@@ -242,7 +242,12 @@ impl Panel {
                         && c.transitioning
                         && (self.last_size.0 - w as f64 * z as f64 - 18.).abs() < 0.05
                     {
-                        height.max((self.last_size.1 as f32 - 14.) / z)
+                        let stable = height.max((self.last_size.1 as f32 - 14.) / z);
+                        if c.page_slide.is_some() {
+                            stable.max(h + ui::weather_reserve(data))
+                        } else {
+                            stable
+                        }
                     } else {
                         height
                     };
@@ -276,7 +281,9 @@ impl Panel {
                     f.max = (total - size.1).max(0.)
                 }
             }
-            c.pointer_feedback(&self.pressed);
+            if i == DESK {
+                c.desktop_button_feedback(&self.pressed);
+            }
             if let Some(hit) = c.hovered().cloned().filter(|a| !a.hint.is_empty()) {
                 let w = (hit.hint.chars().count() as f32 * 12. + 20.).min(c.w - 10.);
                 let x = (c.mouse.0 - w * 0.5).clamp(4., (c.w - w - 4.).max(4.));
@@ -960,14 +967,34 @@ impl App {
             }
             "min" => view.window.set_minimized(true),
             "max" => view.window.set_maximized(!view.window.is_maximized()),
-            _ if i == DESK && cmd.starts_with("page:go:") => {
-                if let Ok(n) = cmd[8..].parse::<usize>() {
-                    self.page = n;
-                    self.page_delta = 0.;
+            _ if i == DESK && cmd.starts_with("page:") => {
+                let count = self.state["pages"].as_u64().unwrap_or(1).max(1) as usize;
+                let next = match cmd {
+                    "page:prev" => self.page.saturating_sub(1),
+                    "page:next" => self.page.saturating_add(1),
+                    _ => {
+                        let Some(n) = cmd.strip_prefix("page:go:").and_then(|s| s.parse().ok())
+                        else {
+                            return false;
+                        };
+                        self.page_delta = 0.;
+                        n
+                    }
                 }
+                .min(count - 1);
+                view.c.page_slide = if self.p["Motion"] == true && self.p["PageEffect"] != 4 {
+                    grid::PageSlide::start(
+                        view.c.page_slide,
+                        self.page,
+                        next,
+                        view.c.speed,
+                        Instant::now(),
+                    )
+                } else {
+                    None
+                };
+                self.page = next;
             }
-            "page:prev" if i == DESK => self.page = self.page.saturating_sub(1),
-            "page:next" if i == DESK => self.page = self.page.saturating_add(1),
             "menu" if i == DESK => {
                 self.close(MENU);
                 self.panel(MENU, target);
@@ -1633,6 +1660,10 @@ impl App {
                         && !name.starts_with("edit:"))
                     .then_some(c.mouse);
                 }
+                if i == DESK && name == "disabled" && state == ElementState::Pressed {
+                    v.pressed.clear();
+                    return false;
+                }
                 if state == ElementState::Pressed {
                     if i == SETTINGS && !v.window.is_maximized() {
                         use tao::window::ResizeDirection::*;
@@ -2040,7 +2071,9 @@ fn main() {
                     let looping =
                         animated && (i == DESK || i == SETTINGS && matches!(v.form.tab, 0 | 4));
                     if transition || looping {
-                        let period = if matches!(i, CAL | BOARD) && transition {
+                        let period = if (matches!(i, CAL | BOARD) || v.c.page_slide.is_some())
+                            && transition
+                        {
                             if app.p["Eco"] == true { 33 } else { 16 }
                         } else if app.p["Eco"] == true {
                             200
@@ -2760,8 +2793,10 @@ fn component_inspector_render() {
                 .b;
             focus.c.mouse = (b[0] + b[2] * 0.5, b[1] + b[3] * 0.5);
             assert_eq!(focus.c.hovered().unwrap().cmd, cmd);
-            focus.c.pointer_feedback("");
-            focus.c.pointer_feedback(cmd);
+            if cmd == "component:sit:sit" {
+                focus.c.desktop_button_feedback("");
+                focus.c.desktop_button_feedback(cmd);
+            }
         }
         focus.c.end(&focus.window).unwrap();
         if let Ok(dir) = std::env::var("DG_INSPECTOR_PREVIEW") {
@@ -2769,6 +2804,34 @@ fn component_inspector_render() {
                 .c
                 .export_test_frame(&std::path::Path::new(&dir).join(format!("{name}.png")));
         }
+    }
+    let mut flip = metrics.clone();
+    flip["o"]["Grid"]["sets"][0] = json!(["timer", "clipboard", "perf"]);
+    flip["o"]["Grid"]["breaks"] = json!([2]);
+    flip["page"] = json!(1);
+    for style in 0..4 {
+        flip["o"]["PageEffect"] = json!(style);
+        focus.c.motion = true;
+        focus.c.page_slide =
+            grid::PageSlide::start(None, 0, 1, 0.5, Instant::now() - Duration::from_millis(70));
+        focus.c.begin(&focus.window).unwrap();
+        grid::draw(Some(&mut focus.c), &flip, 0, false);
+        assert!(focus.c.transitioning);
+        assert!(focus.c.hits.iter().any(|h| h.cmd == "disabled"));
+        assert!(
+            !focus
+                .c
+                .hits
+                .iter()
+                .any(|h| h.cmd == "timer_toggle" || h.cmd == "expand:perf")
+        );
+        focus.c.end(&focus.window).unwrap();
+        focus.c.motion = false;
+        focus.c.begin(&focus.window).unwrap();
+        grid::draw(Some(&mut focus.c), &flip, 0, false);
+        assert!(focus.c.page_slide.is_none());
+        assert!(focus.c.hits.iter().any(|h| h.cmd == "expand:perf"));
+        focus.c.end(&focus.window).unwrap();
     }
     let mut board = Panel::new(BOARD, &events, &p);
     board.window.set_inner_size(LogicalSize::new(960., 660.));
@@ -2851,6 +2914,23 @@ fn component_inspector_render() {
     let d = json!({"o":p,"samples":{"work":sources::schedule("09:00-18:00",chrono::Local::now().time())},"memos":[{"label":"今天","text":"提交报告"},{"label":"1/3","text":"初期答辩"}]});
     for (width, height) in [(440., 348.), (792., 646.)] {
         panel.window.set_inner_size(LogicalSize::new(width, height));
+        panel.form.action("tab:3");
+        for n in 0..grid::PAGE_EFFECTS.len() {
+            panel.form.action(&format!("page_effect:{n}"));
+            assert_eq!(panel.form.draft["PageEffect"], n);
+            panel.c.begin(&panel.window).unwrap();
+            panel.form.draw(&mut panel.c, &d, 0);
+            panel.c.end(&panel.window).unwrap();
+            if width > 500. {
+                assert!(
+                    panel
+                        .c
+                        .hits
+                        .iter()
+                        .any(|hit| hit.cmd == format!("page_effect:{n}"))
+                );
+            }
+        }
         panel.form.action("tab:5");
         panel.c.begin(&panel.window).unwrap();
         panel.form.draw(&mut panel.c, &d, 0);

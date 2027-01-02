@@ -197,6 +197,148 @@ pub fn paginate(d: &mut V, available: f32, requested: usize) -> usize {
     d["page"] = json!(current);
     current
 }
+pub const PAGE_EFFECTS: [&str; 5] = ["横滑", "纵滑", "缩放", "揭幕", "无动画"];
+
+// The same transform drives the desktop and the settings preview.
+fn page_layer(
+    c: &mut Canvas,
+    style: u64,
+    offset: f32,
+    width: f32,
+    height: f32,
+    previous_height: f32,
+    draw: impl FnOnce(&mut Canvas),
+) {
+    let tr = c.tr;
+    let gap = width.min(344.) * 0.03;
+    let split = if offset <= 0. {
+        width * (1. + offset)
+    } else {
+        width * offset
+    };
+    let clip = match style {
+        3 if offset <= 0. => [0., 0., split, height],
+        3 => [split, 0., width - split, height],
+        _ => [0., 0., width, height],
+    };
+    if clip[2] <= 0. || clip[3] <= 0. {
+        return;
+    }
+    c.clip(clip);
+    match style {
+        1 => c.tr[1] += offset * (previous_height + gap) * tr[2],
+        2 => {
+            let z = 1. - 0.22 * offset.abs();
+            c.tr[0] += (offset * width + width * (1. - z) * 0.5) * tr[2];
+            c.tr[1] += height * (1. - z) * 0.5 * tr[2];
+            c.tr[2] *= z;
+        }
+        3 => {}
+        _ => c.tr[0] += offset * (width + gap) * tr[2],
+    }
+    draw(c);
+    c.pop();
+    c.tr = tr;
+}
+
+pub fn page_preview(c: &mut Canvas, x: f32, y: f32, style: u64, t: f32) {
+    let tr = c.tr;
+    let clip = c.clip_y;
+    c.tr = [x, y, 1.];
+    for i in 0..2 {
+        page_layer(c, style, i as f32 - t, 70., 38., 38., |c| {
+            let ink = if i == 0 { 0xff87d7be } else { ACC };
+            c.fill([0., 0., 70., 38.], 7., 0x27ffffff);
+            c.fill([7., 7., if i == 0 { 36. } else { 23. }, 5.], 2.5, ink);
+            for j in 0..=i {
+                let pitch = 59. / (i + 1) as f32;
+                c.fill(
+                    [7. + pitch * j as f32, 17., pitch - 3., 14.],
+                    3.,
+                    (ink & 0xffffff) | 0x68000000,
+                );
+            }
+        });
+    }
+    c.tr = tr;
+    c.clip_y = clip;
+}
+
+#[derive(Clone, Copy)]
+pub struct PageSlide {
+    from: f32,
+    to: usize,
+    slope: f32,
+    started: std::time::Instant,
+    duration: f32,
+}
+impl PageSlide {
+    pub fn start(
+        previous: Option<Self>,
+        current: usize,
+        to: usize,
+        speed: f32,
+        now: std::time::Instant,
+    ) -> Option<Self> {
+        if current == to {
+            return previous;
+        }
+        let previous = previous.filter(|p| p.to == current);
+        let from = previous.map_or(current as f32, |p| p.position(now));
+        let delta = to as f32 - from;
+        if delta.abs() <= 0.001 {
+            return None;
+        }
+        let duration = (0.245 * delta.abs().sqrt().clamp(0.55, 1.4)) / speed.clamp(0.5, 2.);
+        // Preserve speed on successive ticks; stop momentum on reversal.
+        let slope = previous.map_or(0., |p| (p.velocity(now) * duration / delta).clamp(0., 3.));
+        Some(Self {
+            from,
+            to,
+            slope,
+            started: now,
+            duration,
+        })
+    }
+    fn progress(self, now: std::time::Instant) -> f32 {
+        (now.saturating_duration_since(self.started).as_secs_f32() / self.duration).min(1.)
+    }
+    fn position(self, now: std::time::Instant) -> f32 {
+        let t = self.progress(now);
+        let ease = 1. - (1. - t).powi(3) * (1. + (3. - self.slope) * t);
+        self.from + (self.to as f32 - self.from) * ease.clamp(0., 1.)
+    }
+    fn velocity(self, now: std::time::Instant) -> f32 {
+        let t = self.progress(now);
+        (self.to as f32 - self.from) / self.duration
+            * (1. - t).powi(2)
+            * (self.slope + 4. * (3. - self.slope) * t)
+    }
+}
+
+#[test]
+fn slide_retargets_without_jumps() {
+    use std::time::{Duration, Instant};
+    let t = Instant::now();
+    let mid = t + Duration::from_millis(65);
+    let a = PageSlide::start(None, 0, 1, 1., t).unwrap();
+    assert_eq!(a.position(t), 0.);
+    let x = a.position(mid);
+    assert!(x > 0. && x < 1.);
+    for to in [0, 2] {
+        let b = PageSlide::start(Some(a), 1, to, 1., mid).unwrap();
+        if to == 2 {
+            assert!((a.velocity(mid) - b.velocity(mid)).abs() < 0.001);
+        } else {
+            assert_eq!(b.velocity(mid), 0.);
+        }
+        assert!((b.position(mid) - x).abs() < 0.0001);
+        assert_eq!(b.position(t + Duration::from_secs(1)), to as f32);
+    }
+    assert!(PageSlide::start(None, 0, 0, 1., t).is_none());
+    assert!(PageSlide::start(None, 0, 1, 2., t).unwrap().position(mid) > x);
+}
+
 pub fn wheel(delta: &mut f32, amount: f32) -> &'static str {
     if *delta * amount < 0. {
         *delta = 0.;
@@ -752,16 +894,59 @@ pub fn draw(mut canvas: Option<&mut Canvas>, d: &V, frame: usize, preview: bool)
         return (width, height);
     }
     let dark = d["dark"] == true;
-    if let Some(c) = canvas.as_deref_mut() {
-        for t in &page.tiles {
-            draw_tile(c, d, frame, preview, t);
-        }
-    }
-    let height = if page.tiles.is_empty() {
+    let mut height = if page.tiles.is_empty() {
         36.
     } else {
         page.height
     };
+    let style = d["o"]["PageEffect"].as_u64().unwrap_or(0);
+    let mut position = index as f32;
+    if let Some(c) = canvas.as_deref_mut() {
+        if !preview && let Some(slide) = c.page_slide {
+            if style != 4 && c.motion && slide.to == index && slide.from <= (count - 1) as f32 {
+                position = slide
+                    .position(std::time::Instant::now())
+                    .clamp(0., (count - 1) as f32);
+            }
+            if (position - index as f32).abs() < 0.0005 {
+                position = index as f32;
+                c.page_slide = None;
+            }
+        }
+        if position != index as f32 {
+            c.transitioning = true;
+            let first = position.floor() as usize;
+            let last = position.ceil() as usize;
+            height =
+                pages[first].height + (pages[last].height - pages[first].height) * position.fract();
+            let mouse = c.mouse;
+            let hits = c.hits.len();
+            c.mouse = (-1., -1.);
+            // Draw only the visible pair. Moving controls must not capture extra wheel ticks.
+            for n in first..=last {
+                page_layer(
+                    c,
+                    style,
+                    n as f32 - position,
+                    width,
+                    height,
+                    pages[first].height,
+                    |c| {
+                        for tile in &pages[n].tiles {
+                            draw_tile(c, d, frame, false, tile);
+                        }
+                    },
+                );
+            }
+            c.mouse = mouse;
+            c.hits.truncate(hits);
+            c.hit([0., 0., width, height], "disabled");
+        } else {
+            for t in &page.tiles {
+                draw_tile(c, d, frame, preview, t);
+            }
+        }
+    }
     if page.tiles.is_empty() {
         if let Some(c) = canvas.as_deref_mut() {
             button(
@@ -794,8 +979,9 @@ pub fn draw(mut canvas: Option<&mut Canvas>, d: &V, frame: usize, preview: bool)
                     ],
                     c.mouse,
                 );
-            let w = if n == index {
-                11.
+            let weight = (1. - (n as f32 - position).abs()).max(0.);
+            let w = if weight > 0. {
+                4. + 7. * weight
             } else if hot {
                 6.
             } else {
@@ -803,12 +989,9 @@ pub fn draw(mut canvas: Option<&mut Canvas>, d: &V, frame: usize, preview: bool)
             };
             let tint = if hot {
                 if dark { INK } else { ACC }
-            } else if n == index {
-                if dark { 0x9514283b } else { 0x96c3e5ff }
-            } else if dark {
-                0x4814283b
             } else {
-                0x48ffffff
+                let alpha = (72. + 78. * weight).round() as u32;
+                (alpha << 24) | if dark { 0x14283b } else { 0xc3e5ff }
             };
             c.fill([x - w / 2., cy - 2., w, 4.], 2., tint);
             if !preview {

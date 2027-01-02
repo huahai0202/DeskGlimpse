@@ -216,6 +216,7 @@ pub struct Canvas {
 
     meters: [Option<Meter>; 10],
     pub transitioning: bool,
+    pub page_slide: Option<crate::grid::PageSlide>,
 
     dc_target: ID2D1DCRenderTarget,
     target: ID2D1RenderTarget,
@@ -276,6 +277,7 @@ impl Canvas {
                 meters: [None; 10],
                 removed: None,
                 transitioning: false,
+                page_slide: None,
                 atlas: None,
                 tint: None,
                 theme: 0,
@@ -586,49 +588,18 @@ impl Canvas {
             })
         }
     }
-    // Hits are already clipped and transformed into window coordinates. Use only
-    // the topmost one so nested controls and modal dialogs never light up twice.
-    pub fn pointer_feedback(&mut self, pressed: &str) {
+    // Only tint explicit desktop buttons. Other controls draw their own states.
+    pub fn desktop_button_feedback(&self, pressed: &str) {
         let Some(hit) = self.hovered() else { return };
-        let cmd = hit.cmd.as_str();
-        if cmd.is_empty()
-            || matches!(cmd, "guide_body" | "disabled" | "scroll" | "drag")
-            || [
-                "tile:",
-                "arrange:",
-                "edit:",
-                "grid:opacity:",
-                "grid:bgOpacity:",
-            ]
-            .iter()
-            .any(|p| cmd.starts_with(p))
-        {
+        let Some(radius) = button_radius(&hit.cmd, hit.b[3]) else {
             return;
-        }
-        let b = hit.b;
-        let down = cmd == pressed;
-        let slider = cmd.starts_with("level:") || cmd == "component:Media:seek";
-        let button = matches!(
-            cmd,
-            "timer_toggle" | "snip" | "record" | "component:codex:refresh" | "clipboard_history"
-        );
-        if !button && !slider && (b[3] > 48. || b[3] < 12.) {
-            return;
-        }
-        let old = self.tr;
-        self.tr = [0., 0., 1.];
-        let radius = (b[3] * 0.27).min(10.);
-        let (fill, stroke) = if down {
-            (0x40061624, 0xa594d7ff)
-        } else if button {
-            (0x324aaeff, 0x98b4e4ff)
-        } else if slider {
-            (0x165bbcff, 0x505dbfff)
-        } else {
-            (0x105dbaff, 0x3eace0ff)
         };
-        self.boxed(b, radius, fill, stroke);
-        self.tr = old;
+        let color = if hit.cmd == pressed {
+            0x22000000
+        } else {
+            0x18ffffff
+        };
+        self.fill(hit.b, radius, color);
     }
     pub fn hovered(&self) -> Option<&Hit> {
         self.hits.iter().rev().find(|h| inside(h.b, self.mouse))
@@ -1237,5 +1208,41 @@ impl Canvas {
             image::Rgb([pixel as u8, (pixel >> 8) as u8, (pixel >> 16) as u8])
         });
         image.save(path).unwrap();
+    }
+}
+
+fn button_radius(command: &str, height: f32) -> Option<f32> {
+    let fraction = match command {
+        "timer_toggle" => 9. / 32.,
+        "snip" | "record" | "clipboard_history" => 10. / 34.,
+        "component:codex:refresh" => 7. / 24.,
+        _ => return None,
+    };
+    Some(height * fraction)
+}
+
+#[test]
+fn desktop_feedback_only_for_explicit_buttons() {
+    for cmd in [
+        "component:sit:sit",
+        "expand:timer",
+        "expand:clipboard",
+        "expand:perf",
+        "level:0",
+        "component:Media:seek",
+        "disabled",
+        "drag",
+        "component:focus:focus",
+    ] {
+        assert_eq!(button_radius(cmd, 32.), None, "{cmd}");
+    }
+    for cmd in [
+        "timer_toggle",
+        "clipboard_history",
+        "snip",
+        "record",
+        "component:codex:refresh",
+    ] {
+        assert!(button_radius(cmd, 32.).is_some(), "{cmd}");
     }
 }

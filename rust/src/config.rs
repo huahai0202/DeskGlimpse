@@ -118,7 +118,7 @@ fn recover_missing(k: &RegKey, dir: &std::path::Path) {
     }
 }
 pub fn defaults() -> V {
-    json!({"Grid":crate::grid::defaults(),"City":"宣州","Font":"Segoe UI","Tone":"浅色","Theme":0,"Lat":30.94658,"Lon":118.7495,"Motion":true,"Speed":100,"Transparency":18,"CalendarTransparency":18,"Radius":19,"Startup":false,"Lyrics":false,"TwoLines":false,"MusicDir":"","OnlineLyrics":false,"AudioName":"","PadName":"","Alerts":true,"Daily":true,"MicTap":true,"WeekdaysOnly":false,"FocusAuto":false,"FocusLong":true,"FocusSound":true,"SitSound":true,"AnnualEvent":false,"ExtraDays":[],"ClipType":0,"LightStep":5,"Clock12":false,"ClockSeconds":false,"ClockNumeric":false,"MemoDone":true,"MemoPast":true,"MemoOldest":false,"NetGraph":true,"NetBits":false,"NetWifi":true,"PerfCpu":true,"PerfGpu":true,"PerfMemory":true,"SpectrumMirror":false,"SpectrumTitle":false,"UptimeCompact":false,"TempF":false,"YearDetail":true,"YearBar":true,"CodexPrivate":false,"RecordFirst":false,"HotspotShortcut":true,"ShowEventDate":true,"ShowRestDate":true,"ClipRows":6,"VolumeStep":5,"TimerMinutes":5,"PingSeconds":10,"MemoRows":5,"Scale":100,"Gap":36,"RowGap":16,"HeadSeconds":15,"PadSeconds":5,"WeatherMinutes":15,"Threshold":60,"Warnings":true,"PriorityPulse":true,"Cooling":true,"RainChart":true,"CoolingDegrees":5,"ApiHost":null,"ProtectedKey":null,"Screen":"","Anchor":"右上","OffsetX":0,"OffsetY":0,"LockPosition":false,"Snap":true,"Eco":false,"ShowMode":true})
+    json!({"Grid":crate::grid::defaults(),"City":"宣州","Font":"Segoe UI","Tone":"浅色","Theme":0,"Lat":30.94658,"Lon":118.7495,"Motion":true,"PageEffect":0,"Speed":100,"Transparency":18,"CalendarTransparency":18,"Radius":19,"Startup":false,"Lyrics":false,"TwoLines":false,"MusicDir":"","OnlineLyrics":false,"AudioName":"","PadName":"","Alerts":true,"Daily":true,"MicTap":true,"WeekdaysOnly":false,"FocusAuto":false,"FocusLong":true,"FocusSound":true,"SitSound":true,"AnnualEvent":false,"ExtraDays":[],"ClipType":0,"LightStep":5,"Clock12":false,"ClockSeconds":false,"ClockNumeric":false,"MemoDone":true,"MemoPast":true,"MemoOldest":false,"NetGraph":true,"NetBits":false,"NetWifi":true,"PerfCpu":true,"PerfGpu":true,"PerfMemory":true,"SpectrumMirror":false,"SpectrumTitle":false,"UptimeCompact":false,"TempF":false,"YearDetail":true,"YearBar":true,"CodexPrivate":false,"RecordFirst":false,"HotspotShortcut":true,"ShowEventDate":true,"ShowRestDate":true,"ClipRows":6,"VolumeStep":5,"TimerMinutes":5,"PingSeconds":10,"MemoRows":5,"Scale":100,"Gap":36,"RowGap":16,"HeadSeconds":15,"PadSeconds":5,"WeatherMinutes":15,"Threshold":60,"Warnings":true,"PriorityPulse":true,"Cooling":true,"RainChart":true,"CoolingDegrees":5,"ApiHost":null,"ProtectedKey":null,"Screen":"","Anchor":"右上","OffsetX":0,"OffsetY":0,"LockPosition":false,"Snap":true,"Eco":false,"ShowMode":true})
 }
 pub fn coords(p: &V) -> String {
     format!(
@@ -145,6 +145,7 @@ pub fn valid(p: &V) -> Res<()> {
         ("MemoRows", 1, crate::calendar::MAX_ROWS),
         ("Scale", 70, 160),
         ("Speed", 50, 200),
+        ("PageEffect",0,crate::grid::PAGE_EFFECTS.len() as i64-1),
         ("Radius", 0, 30),
         ("Transparency", 0, 75),
         ("CalendarTransparency", 0, 75),

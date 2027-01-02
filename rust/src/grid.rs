@@ -8,7 +8,9 @@ use crate::{
 #[cfg(test)]
 use editor::symbol;
 pub use editor::{badge, editor, global_background, pin_inspector, scroll_to};
-pub use layout::{BoardMotion, draw, init_pages, overview, paginate, wheel};
+pub use layout::{
+    BoardMotion, PAGE_EFFECTS, PageSlide, draw, init_pages, overview, page_preview, paginate, wheel,
+};
 #[cfg(test)]
 use layout::{FOOTER, board_size, layout};
 
